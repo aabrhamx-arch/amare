@@ -2,9 +2,32 @@
 
 /* Combination results: responsive tile grid inspired by the supplied reference image. */
 .tablewrap:has(.combination-grid){max-height:560px;overflow-y:auto;overflow-x:hidden;border:0;border-radius:0;background:transparent;padding:2px;}
-.combination-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:9px;padding:0;}
+.combination-grid{display:grid;grid-template-columns:repeat(var(--combination-columns,10),minmax(0,1fr));gap:9px;padding:0;}
 .combination-tile{min-width:0;min-height:54px;padding:10px 7px;display:flex;align-items:center;justify-content:center;text-align:center;overflow-wrap:anywhere;word-break:normal;background:#f1f4fa;border:1px solid #edf1f7;border-radius:12px;color:#152747;font-family:inherit;font-size:16px;line-height:1.45;font-weight:550;}
 .combination-tile:hover{background:#e8eef8;border-color:#d7e1f0;}
+.meaningful-grid-item{min-width:0;}
+.meaningful-tile{width:100%;height:100%;}
+.meaningful-tile[aria-pressed="true"]{background:#dbeafe;border-color:#244783;}
 @media(max-width:900px){.combination-grid{grid-template-columns:repeat(5,minmax(0,1fr));gap:8px;}}
 @media(max-width:620px){.combination-grid{grid-template-columns:repeat(3,minmax(0,1fr));gap:7px;}.combination-tile{min-height:48px;font-size:15px;padding:8px 5px;}}
 @media(max-width:380px){.combination-grid{grid-template-columns:repeat(2,minmax(0,1fr));}}
+
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));gap:10px;margin:16px 0;}
+.stats>div{display:flex;flex-direction:column;gap:3px;padding:13px;background:#f4f7fb;border:1px solid #e5eaf1;border-radius:11px;}
+.stats strong{font-size:22px;color:#244783;}
+.stats span,.source-row span{font-size:12px;color:#68758a;}
+.filter-fields{align-items:start;}
+.filter-fields label{flex:1;min-width:165px;}
+.filter-fields input,.filter-fields select{display:block;width:100%;margin-top:5px;}
+.tablewrap th:first-child,.tablewrap td:first-child{width:42px;text-align:center;}
+.tablewrap td:nth-child(2){white-space:nowrap;}
+.tablewrap input[type=checkbox]{width:17px;height:17px;}
+.small-button{padding:5px 9px;font-size:12px;}
+.source-list{display:grid;gap:7px;margin-top:12px;}
+.source-row{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:10px 12px;background:#f8fafc;border:1px solid #e5eaf1;border-radius:10px;}
+.source-row>div{display:grid;gap:2px;min-width:0;overflow-wrap:anywhere;}
+.source-row button{flex:none;padding:6px 10px;font-size:12px;color:#8c2b2b;}
+#dictionaryFile{display:block;max-width:320px;margin-top:5px;}
+.exportbar .hint{margin-top:8px;}
+progress{display:block;width:min(100%,520px);height:16px;margin-top:10px;accent-color:#244783;}
+@media(max-width:600px){.source-row{align-items:flex-start}.tablewrap table{min-width:680px}}

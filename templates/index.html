@@ -1,12 +1,124 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Alphabet Combination Generator</title><link rel="stylesheet" href="/static/style.css"></head><body><main>
-<header><div class="logo">A↔Z</div><div><h1>Alphabet Combination Generator V4</h1><p>Generate every ordered combination across all selected lengths.</p></div></header>
-<section class="panel"><h2>1 · Enter your alphabet</h2><label for="alphabet">Symbols separated by spaces, commas, semicolons, pipes or new lines</label><textarea id="alphabet" rows="3" placeholder="መ ቸ አ ኸ ሰ"></textarea><div class="fields"><label>From length<input id="min" type="number" min="1" value="2"></label><label>Through length<input id="max" type="number" min="1" value="8"></label></div><button id="analyze" class="primary">Calculate combinations</button><span id="status"></span><div id="counts" class="counts"></div></section>
-<section class="panel"><h2>2 · All generated combinations</h2><div class="fields"><label>Start result number<input id="gstart" type="number" min="1" value="1"></label><label>Rows per page<select id="glimit"><option>50</option><option selected>100</option><option>250</option><option>500</option></select></label></div><div class="actions"><button id="generate" class="primary">Generate / show results</button><button id="gprev">Previous</button><button id="gnext">Next</button></div><p id="ginfo" class="hint"></p><div id="generated" class="tablewrap"></div>
-<div class="exportbar"><strong>Download all generated combinations</strong><div class="fields"><label>Format<select id="gformat" class="format"></select></label><label>Batch size<input id="gamount" type="number" value="10000" min="1" max="100000"></label></div><label class="check"><input id="gall" type="checkbox" checked> Export all generated combinations (all pages)</label><button id="gdownload" class="primary">Download generated combinations (current batch)</button>
-<div class="bulk-export"><strong>Download everything at once</strong><div class="fields"><label>Batch file format<select id="gzipformat"><option value="txt">TXT</option><option value="csv">CSV</option></select></label><label>Records per ZIP file<input id="zipbatch" type="number" value="100000" min="1" max="100000"></label></div><button id="gzip" class="primary">Download ALL generated combinations as ONE ZIP</button><div class="fields"><label>Single-file format<select id="glargeformat"><option value="txt">TXT</option><option value="csv">CSV</option></select></label></div><button id="glarge" class="primary">Download ALL generated combinations as ONE large TXT / CSV</button><p class="hint">The ZIP contains numbered batch files plus a README. The single-file option streams one TXT or CSV file without the 100,000-record per-file limit.</p></div></div></section>
-<section class="panel"><h2>3 · Filter Meaningful Words</h2><p class="hint">Automatically checks the built-in Amharic word list against your generated combinations. No words need to be pasted. A word is included only when it can be made using your entered symbols, with no symbol repeated.</p><div class="stats" id="wordstats"><div><strong id="dictcount">—</strong><span>Built-in dictionary entries</span></div><div><strong id="mcount">—</strong><span>Meaningful matches</span></div><div><strong id="mdupes">0</strong><span>Duplicate dictionary entries removed</span></div></div><div class="actions"><button id="filter" class="primary">Filter meaningful words automatically</button><span id="mstatus"></span></div>
-<div class="fields"><label>Start result number<input id="mstart" type="number" min="1" value="1"></label><label>Rows per page<select id="mlimit"><option>50</option><option selected>100</option><option>250</option><option>500</option></select></label></div><div class="actions"><button id="mprev">Previous</button><button id="mnext">Next</button></div><p id="minfo" class="hint"></p><div id="meaningful" class="tablewrap"></div>
-<div class="exportbar"><strong>Download only meaningful words</strong><div class="fields"><label>Format<select id="mformat" class="format"></select></label><label>Batch size<input id="mamount" type="number" value="10000" min="1" max="100000"></label></div><label class="check"><input id="mall" type="checkbox" checked> Export all meaningful words (all pages)</label><button id="mdownload" class="primary">Download meaningful words only (current batch)</button>
-<div class="bulk-export"><strong>Download all meaningful matches at once</strong><div class="fields"><label>Batch file format<select id="mzipformat"><option value="txt">TXT</option><option value="csv">CSV</option></select></label><label>Records per ZIP file<input id="mzipbatch" type="number" value="100000" min="1" max="100000"></label></div><button id="mzip" class="primary">Download ALL meaningful words as ONE ZIP</button><div class="fields"><label>Single-file format<select id="mlargeformat"><option value="txt">TXT</option><option value="csv">CSV</option></select></label></div><button id="mlarge" class="primary">Download ALL meaningful words as ONE large TXT / CSV</button></div></div></section>
-<iframe name="download-frame" id="download-frame" hidden></iframe>
-<footer>Order matters: መቸ and ቸመ are different. No symbol repeats within a result. Meaningful-word matches come from the bundled starter Amharic lexicon; coverage is limited and not every valid word will be present. ACCDB export requires Windows with Microsoft Access Database Engine.</footer></main><script src="/static/app.js"></script></body></html>
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Alphabet Combination Generator</title>
+  <link rel="stylesheet" href="/static/style.css?v=20261127-gemini-sense">
+</head>
+<body>
+<main>
+  <header>
+    <div class="logo">A↔Z</div>
+    <div><h1>Alphabet Combination Generator</h1><p>Explore ordered combinations and dictionary-backed Amharic word forms.</p></div>
+  </header>
+
+  <section class="panel">
+    <h2>1 · Enter your alphabet</h2>
+    <label for="alphabet">Symbols separated by spaces, commas, semicolons, pipes or new lines</label>
+    <textarea id="alphabet" rows="3" placeholder="መ ቸ አ ኸ ሰ"></textarea>
+    <div class="fields">
+      <label>From length<input id="min" type="number" min="1" value="2"></label>
+      <label>Through length<input id="max" type="number" min="1" value="8"></label>
+    </div>
+    <button id="analyze" class="primary">Calculate combinations</button>
+    <span id="status" role="status"></span>
+    <div id="counts" class="counts"></div>
+  </section>
+
+  <section class="panel">
+    <h2>2 · Generated combinations</h2>
+    <div class="fields">
+      <label>Length<select id="glength"><option value="">All selected lengths</option></select></label>
+      <label>Start result number<input id="gstart" type="number" min="1" value="1"></label>
+      <label>Rows per page<select id="glimit"><option>50</option><option selected>100</option><option>250</option><option>500</option></select></label>
+      <label>Columns per row<select id="gcolumns"><option>3</option><option>4</option><option>5</option><option>6</option><option>7</option><option>8</option><option>9</option><option selected>10</option></select></label>
+    </div>
+    <div class="fields"><label>Find an exact combination<input id="gsearch" type="search" placeholder="For example, መቸ"></label><button id="gsearchButton">Find exact result</button></div>
+    <div class="actions">
+      <button id="generate" class="primary">Show results</button>
+      <button id="gprev">Previous</button><button id="gnext">Next</button>
+    </div>
+    <p id="ginfo" class="hint"></p>
+    <div id="generated" class="tablewrap"></div>
+    <div class="exportbar">
+      <strong>Download generated combinations as a table</strong>
+      <div class="fields">
+        <label>Download scope<select id="gexportScope"><option value="page" selected>Current page only</option><option value="all">All matching results</option></select></label>
+        <label>Download columns<select id="gdownloadColumns"><option>7</option><option>14</option><option>21</option><option>28</option><option>35</option><option selected>42</option></select></label>
+        <label>Format<select id="gformat" class="format"></select></label>
+      </div>
+      <button id="gdownload" class="primary">Download this page</button>
+      <progress id="gprogress" max="100" value="0" hidden></progress><p id="gexportStatus" class="hint" role="status"></p>
+      <p class="hint">Page downloads use the current start number and rows per page. The downloaded table uses the selected columns per row. “All matching results” may create a very large file.</p>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2>3 · Discover meaningful Amharic words</h2>
+    <p class="hint">Matches are formed from the entered symbols without reusing a symbol. Words use the same tile grid as generated combinations. Click tiles to select words for copying; hover a tile to see its source.</p>
+    <p id="aiStatus" class="hint" role="status">Checking Gemini connection…</p>
+    <p class="hint">When you search by sense, candidate words and available dictionary definitions are sent to Google Gemini. First-time classifications use your Gemini API quota and may incur charges based on your Google plan; results are cached inside this project. The app allows at most 100 new Gemini requests per UTC day and 250,000 candidates per search. AI classifications can still make mistakes.</p>
+    <div class="stats" id="wordstats">
+      <div><strong id="dictcount">—</strong><span>Unique imported forms</span></div>
+      <div><strong id="sourcecount">—</strong><span>Loaded source files</span></div>
+      <div><strong id="mcount">—</strong><span>Matching forms</span></div>
+      <div><strong id="verifiedcount">—</strong><span>Dictionary sourced matches</span></div>
+      <div><strong id="corpuscount">—</strong><span>Corpus-only matches</span></div>
+      <div><strong id="mdupes">—</strong><span>Duplicate entries removed</span></div>
+    </div>
+    <div class="fields filter-fields">
+      <label>Search word<input id="msearch" type="search" placeholder="Search matching words"></label>
+      <label>Word length<select id="mlength"><option value="">All selected lengths</option></select></label>
+      <label>Starts with<select id="mfirst"><option value="">Any starting symbol</option></select></label>
+      <label>Ends with<select id="mlast"><option value="">Any ending symbol</option></select></label>
+      <label>Sense term<select id="msense">
+        <option value="">Any sense</option>
+        <option>ደስታ</option><option>ሀዘን</option><option>ቁጣ</option><option>ፍርሃት</option><option>መደነቅ</option>
+        <option>ጥላቻ</option><option>ቅናት</option><option>አክብሮት</option><option>እፍረት</option><option>ትዕግስት</option>
+        <option>ተስፋ መቁረጥ</option><option>እርካታ</option><option>ናፍቆት</option><option>ጥርጣሬ</option><option>ኩራት</option>
+        <option>ርህራሄ</option><option>ብቸኝነት</option><option>ጉጉት</option><option>ፍቅር</option><option>መሰላቸት</option>
+        <option>ጭንቀት</option><option>መረጋጋት</option><option>መጸጸት</option><option>ምስጋና</option><option>ድንጋጤ</option>
+        <option>መተማመን</option><option>ቅሬታ</option><option>መግረም</option><option>መናደድ</option><option>መበሳጨት</option>
+        <option>መረበሽ</option><option>መፍራት</option><option>መደሰት</option><option>ማዘን</option><option>መቅናት</option>
+      </select></label>
+      <label>Dictionary source<select id="msource"><option value="">All sources</option></select></label>
+      <label>Source type<select id="mkind"><option value="all">All forms</option><option value="dictionary">Dictionary sourced</option><option value="corpus">Corpus only</option></select></label>
+    </div>
+    <div class="actions"><button id="filter" class="primary">Find matching words</button><span id="mstatus" role="status"></span></div>
+    <div class="fields">
+      <label>Start result number<input id="mstart" type="number" min="1" value="1"></label>
+      <label>Rows per page<select id="mlimit"><option>50</option><option selected>100</option><option>250</option><option>500</option></select></label>
+    </div>
+    <div class="actions">
+      <button id="mprev">Previous</button><button id="mnext">Next</button>
+      <button id="copyMeaningfulPage">Copy this page</button><button id="copyMeaningfulSelected">Copy selected</button>
+    </div>
+    <p id="minfo" class="hint"></p>
+    <div id="meaningful" class="tablewrap"></div>
+    <div class="exportbar">
+      <strong>Download all words matching these filters</strong>
+      <div class="fields"><label>Format<select id="mformat" class="format"></select></label></div>
+      <button id="mdownload" class="primary">Download filtered words</button>
+      <progress id="mprogress" max="100" value="0" hidden></progress><p id="mexportStatus" class="hint" role="status"></p>
+      <p class="hint">Search, length, starting and ending symbols, sense, source, and source type apply to all pages and to the exported file. Sense-filtered exports reuse Gemini's cached classifications.</p>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2>4 · Dictionary sources</h2>
+    <p class="hint">Add licensed TXT, CSV, TSV, JSON or XLSX vocabulary files. New sources stay inside this project’s <code>data/sources/additional</code> folder.</p>
+    <form id="dictionaryForm" class="fields">
+      <label>Source type<select id="importKind"><option value="dictionary">Dictionary headwords</option><option value="corpus">Corpus-derived forms</option></select></label>
+      <label>Vocabulary file<input id="dictionaryFile" type="file" accept=".txt,.dic,.words,.csv,.tsv,.json,.xlsx"></label>
+      <button class="primary" type="submit">Import source</button>
+    </form>
+    <p id="sourceStatus" class="hint" role="status"></p>
+    <div id="sourceList" class="source-list"></div>
+  </section>
+
+  <footer>Order matters: መቸ and ቸመ are different. No supplied symbol can be reused within one result. Dictionary-backed and corpus-only forms remain separately labeled.</footer>
+</main>
+<script src="/static/app.js?v=20261127-gemini-large-pages"></script>
+</body>
+</html>
