@@ -333,11 +333,22 @@ $("creativeSend").onclick=async()=>{
     :scope==="automatic"?"Finding the topic in your prompt and writing…"
     :scope==="filtered"?"Gathering all matching dictionary words and writing…":"Checking selected dictionary words and writing…";
   try{
-    const result=await post("/api/creative/write",{
+    let result=await post("/api/creative/write",{
       ...payload(),...meaningfulFilterPayload(),prompt,words,scope,
       language:$("creativeLanguage").value,content_type:$("creativeType").value,
       history:creativeMessages.slice(0,-1).slice(-8)
     });
+    if(result.job_id){
+      const jobUrl="/api/creative/search-jobs/"+encodeURIComponent(result.job_id);
+      while(true){
+        await new Promise(resolve=>setTimeout(resolve,1500));
+        const job=await requestJson(jobUrl);
+        if(job.status==="complete"){result=job.result;break;}
+        if(job.status==="failed")throw Error(job.error||"Dictionary word search failed.");
+        const progress=job.total?` (${Number(job.done||0).toLocaleString()} of ${Number(job.total).toLocaleString()} words)`:"";
+        $("creativeStatus").textContent=(job.stage||"Searching imported dictionary words and meanings")+progress+"…";
+      }
+    }
     const usedCount=Number.isFinite(result.words_used)?result.words_used:result.entries.length;
     creativeMessages.push({role:"assistant",text:result.text,entries:result.entries,words_used:usedCount,detected_senses:result.detected_senses||[],mode:result.mode||"creative-writing"});
     saveCreativeMessages();renderCreativeMessages();$("creativePrompt").value="";
