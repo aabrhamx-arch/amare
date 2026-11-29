@@ -9,11 +9,22 @@ document.querySelectorAll(".format").forEach(select=>formats.forEach(([value,lab
 function payload(){return {alphabet:$("alphabet").value,min_length:Number($("min").value),max_length:Number($("max").value)}}
 async function post(url,data){
   const response=await fetch(url,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(data)});
-  const result=await response.json(); if(!response.ok)throw Error(result.error||"Request failed"); return result;
+  return readJsonResponse(response);
 }
 async function requestJson(url,options){
-  const response=await fetch(url,options); const result=await response.json();
-  if(!response.ok)throw Error(result.error||"Request failed"); return result;
+  const response=await fetch(url,options);
+  return readJsonResponse(response);
+}
+async function readJsonResponse(response){
+  const contentType=response.headers.get("content-type")||"";
+  if(!contentType.toLowerCase().includes("json")){
+    throw Error(`The server returned a non-JSON page (HTTP ${response.status}). It may be waking up or temporarily unavailable; please try again.`);
+  }
+  let result;
+  try{result=await response.json();}
+  catch{throw Error(`The server returned invalid JSON (HTTP ${response.status}). Please try again.`);}
+  if(!response.ok)throw Error(result.error||`Request failed (HTTP ${response.status}).`);
+  return result;
 }
 async function refreshAiStatus(){
   try{
@@ -145,7 +156,6 @@ function showMeaningfulGrid(records){
   updateCreativeSelection();
 }
 async function fetchMeaningfulResults(data){
-  if(!data.sense)return post("/api/meaningful",data);
   const started=await post("/api/meaningful-search-jobs",data);
   const jobUrl="/api/meaningful-search-jobs/"+encodeURIComponent(started.job_id);
   while(true){
@@ -154,8 +164,10 @@ async function fetchMeaningfulResults(data){
     if(job.status==="complete")return job.result;
     if(job.status==="failed")throw Error(job.error||"Gemini word search failed.");
     $("mstatus").textContent=job.total
-      ? "Gemini has classified "+job.done.toLocaleString()+" of "+job.total.toLocaleString()+" candidate words…"
-      : "Preparing matching words for Gemini…";
+      ? data.sense
+        ? "Gemini has classified "+job.done.toLocaleString()+" of "+job.total.toLocaleString()+" candidate words…"
+        : "Filtering "+job.done.toLocaleString()+" of "+job.total.toLocaleString()+" dictionary words…"
+      : `${job.stage|| (data.sense?"Preparing matching words for Gemini":"Loading dictionary words and applying filters")}…`;
   }
 }
 let meaningfulLoading=false;

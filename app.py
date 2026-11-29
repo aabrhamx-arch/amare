@@ -1133,6 +1133,10 @@ def _run_meaningful_search_job(job_id, data):
             job["updated_at"] = time.time()
 
     try:
+        with _MEANINGFUL_SEARCH_JOBS_LOCK:
+            job = _MEANINGFUL_SEARCH_JOBS.get(job_id)
+            if job is not None:
+                job.update(status="running", stage="Loading dictionary words", updated_at=time.time())
         symbols, _, lo, hi = config(data)
         rows = meaningful_records(data, symbols, lo, hi, progress_callback=report)
         start = max(0, int(data.get("start", 0)))
@@ -1163,8 +1167,6 @@ def create_meaningful_search_job():
     try:
         data = request.get_json(force=True)
         symbols, _, lo, hi = config(data)
-        if not _filter_values(data).get("sense"):
-            raise ValueError("Choose a sense before starting a Gemini search.")
         start = int(data.get("start", 0))
         limit = int(data.get("limit", 100))
         if start < 0 or not 1 <= limit <= MAX_PAGE:
