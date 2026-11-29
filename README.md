@@ -67,14 +67,53 @@ connection status. Enter the alphabet and calculate combinations, narrow the
 candidate list with the available filters, choose a sense, then click **Search
 this sense with Gemini**. Gemini receives the matching Amharic headwords and
 available dictionary glosses. First-time classifications use API quota and are
-cached in `data/gemini_sense_cache.sqlite3`; the app limits new requests to 100
-per UTC day and 250,000 candidates per search. The key stays on the Flask server.
+cached in `data/gemini_sense_cache.sqlite3`; the app limits new requests to 110
+per UTC day and 250,000 candidates per search. Google can impose a lower
+per-model/project limit; the app reads quota reset hints from HTTP 429 responses,
+pauses an exhausted model until its reported reset, and retains completed batch
+classifications. Narrow the filters when the candidate set is large. Large
+sense searches run as a background job and report classification progress. The default model is
+`gemini-flash-latest`; on overload or timeout the app can fall back to
+`gemini-3.5-flash-lite`. Set `GEMINI_MODEL` to choose another primary model
+available to your key. Cache entries are tracked by model. The key stays on
+the Flask server.
 
 Use the Dictionary sources section to import TXT, DIC, WORDS, CSV, TSV, JSON or
 XLSX files. Select whether the file contains dictionary headwords or
 corpus-derived forms. User-added files are stored in
 `data/sources/additional/`; the bundled starter lexicon and downloaded source
 files are preserved. You can remove only user-added files from the page.
+
+### Dictionary chat and writing
+
+The creative-writing panel can find Amharic words directly from a prompt, such
+as `ስለ ፍቅር ግጥም ጻፍ` or `Write a sad poem`. Automatic topic search runs locally
+against the imported dictionary headwords and any English meanings in those
+files; it does not call Gemini to classify each word or require the separate
+sense-filter results. In the chatbot, requests such as `find sadness words` or
+`show words about love` return matching dictionary entries, meanings and source
+files directly, without using Gemini quota. Select the **Word list** writing type
+to search a topic directly and display up to 1,000 matches. Recognized themes include the app's emotion terms plus
+topics such as hope, peace, family, Ethiopia and coffee. The matching headwords
+and imported meanings are then sent to Gemini as vocabulary context for a new
+poem, song, story, chat answer or other selected form.
+
+Choose **All matching dictionary words** to use the current meaning-filter
+results instead, or **Selected words only** to use chosen result tiles (up to 30).
+The server checks supplied headwords against imported dictionaries before
+sending their records to Gemini. Poems are requested as complete original work
+with a title, stanzas, imagery and rhythm, rather than a list of definitions.
+Chat history is stored in this browser and recent completed turns provide
+conversation context. Failed, unanswered turns are omitted from Gemini's
+conversation history. Bilingual writing requires imported English glosses for
+the Amharic words it uses. Automatic dictionary search is local; generating the
+creative response still needs the configured Gemini API and available quota.
+
+The Gemini key is read by Flask from the `GEMINI_API_KEY`/`GOOGLE_API_KEY`
+server environment or the current Windows user's environment registry. It is
+never sent to the browser. After setting a key, restart the Flask process if the
+AI status still says it is disconnected. Do not paste the key into HTML,
+JavaScript, or a source file.
 
 ## Exports
 

@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Alphabet Combination Generator</title>
-  <link rel="stylesheet" href="/static/style.css?v=20261127-gemini-sense">
+  <link rel="stylesheet" href="/static/style.css?v=20261129-ai-chat-writer">
 </head>
 <body>
 <main>
@@ -55,10 +55,10 @@
   </section>
 
   <section class="panel">
-    <h2>3 · Discover meaningful Amharic words</h2>
-    <p class="hint">Matches are formed from the entered symbols without reusing a symbol. Words use the same tile grid as generated combinations. Click tiles to select words for copying; hover a tile to see its source.</p>
+    <h2>3 · Discover meaningful dictionary words</h2>
+    <p class="hint">Filter imported Amharic or English headwords by alphabet, length, source, and sense. Click tiles to select verified dictionary words for the AI writer; hover a tile to see its source.</p>
     <p id="aiStatus" class="hint" role="status">Checking Gemini connection…</p>
-    <p class="hint">When you search by sense, candidate words and available dictionary definitions are sent to Google Gemini. First-time classifications use your Gemini API quota and may incur charges based on your Google plan; results are cached inside this project. The app allows at most 100 new Gemini requests per UTC day and 250,000 candidates per search. AI classifications can still make mistakes.</p>
+    <p class="hint">When you search by sense, candidate words and available dictionary definitions are sent to Google Gemini. First-time classifications use your Gemini API quota and may incur charges based on your Google plan; results are cached inside this project. Searches run in the background and show batch progress. The app allows at most 110 new Gemini requests per UTC day and 250,000 candidates per search. AI classifications can still make mistakes.</p>
     <div class="stats" id="wordstats">
       <div><strong id="dictcount">—</strong><span>Unique imported forms</span></div>
       <div><strong id="sourcecount">—</strong><span>Loaded source files</span></div>
@@ -72,7 +72,7 @@
       <label>Word length<select id="mlength"><option value="">All selected lengths</option></select></label>
       <label>Starts with<select id="mfirst"><option value="">Any starting symbol</option></select></label>
       <label>Ends with<select id="mlast"><option value="">Any ending symbol</option></select></label>
-      <label>Sense term<select id="msense">
+      <label>Emotion / sense<select id="msense">
         <option value="">Any sense</option>
         <option>ደስታ</option><option>ሀዘን</option><option>ቁጣ</option><option>ፍርሃት</option><option>መደነቅ</option>
         <option>ጥላቻ</option><option>ቅናት</option><option>አክብሮት</option><option>እፍረት</option><option>ትዕግስት</option>
@@ -86,6 +86,7 @@
       <label>Source type<select id="mkind"><option value="all">All forms</option><option value="dictionary">Dictionary sourced</option><option value="corpus">Corpus only</option></select></label>
     </div>
     <div class="actions"><button id="filter" class="primary">Find matching words</button><span id="mstatus" role="status"></span></div>
+    <p class="hint">Choose an emotion or sense and Gemini compares each candidate's meaning with that category. It returns direct meaning matches, not words that are only related by topic.</p>
     <div class="fields">
       <label>Start result number<input id="mstart" type="number" min="1" value="1"></label>
       <label>Rows per page<select id="mlimit"><option>50</option><option selected>100</option><option>250</option><option>500</option></select></label>
@@ -106,10 +107,29 @@
   </section>
 
   <section class="panel">
-    <h2>4 · Dictionary sources</h2>
-    <p class="hint">Add licensed TXT, CSV, TSV, JSON or XLSX vocabulary files. New sources stay inside this project’s <code>data/sources/additional</code> folder.</p>
+    <h2>4 · Amharic AI poetry and creative writing</h2>
+    <p class="hint">Write a request in Amharic or English, such as “ስለ ፍቅር ግጥም ጻፍ” or “Write a sad poem.” The app detects the topic and finds related Amharic words in your dictionaries. Choose <b>Word list</b> and enter a sense such as “sadness” or “ሀዘን” to show only matching dictionary words, meanings and sources without using Gemini. You can also ask “Find sadness words” from another writing type. For a poem or other creative work, Gemini uses the matching words. You do not need to run the filter or select tiles first. Chat history is saved in this browser.</p>
+    <div class="fields">
+      <label>Writing language<select id="creativeLanguage"><option value="amharic">Amharic</option><option value="english">English</option><option value="both">Bilingual (Amharic + English)</option></select></label>
+      <label>Writing type<select id="creativeType"><option value="poem">Poem</option><option value="words">Word list</option><option value="song">Song</option><option value="story">Story</option><option value="love-letter">Love letter</option><option value="speech">Speech</option><option value="quote">Quote</option><option value="motivation">Motivational message</option><option value="chat">Chat / dictionary answer</option><option value="report">Word report</option></select></label>
+      <label>Words to use<select id="creativeWordSource"><option value="automatic" selected>Find words from my prompt</option><option value="filtered">All matching dictionary words</option><option value="selected">Selected words only</option></select></label>
+      <button id="creativeSelectPage" type="button">Select dictionary words on this page</button>
+      <button id="creativeClearSelection" type="button">Clear selected words</button>
+      <button id="creativeClear" type="button">Clear chat</button>
+    </div>
+    <p id="creativeSelection" class="hint" role="status">Automatic topic search is selected. Choose specific tiles only if you want to override it.</p>
+    <div id="creativeTranscript" class="creative-transcript" aria-live="polite"></div>
+    <label for="creativePrompt">Message</label>
+    <textarea id="creativePrompt" rows="3" maxlength="2000" placeholder="ለምሳሌ፦ ስለ ፍቅር ውብ ግጥም ጻፍ።  /  Write a beautiful poem about love."></textarea>
+    <div class="actions"><button id="creativeSend" class="primary" type="button">Write my poem</button><span id="creativeStatus" class="hint" role="status"></span></div>
+  </section>
+
+  <section class="panel">
+    <h2>5 · Dictionary sources</h2>
+    <p class="hint">Add licensed Amharic or English TXT, CSV, TSV, JSON or XLSX vocabulary files. English TXT files should have one headword per line; English tables use the first column. New sources stay inside this project’s <code>data/sources/additional</code> folder.</p>
     <form id="dictionaryForm" class="fields">
       <label>Source type<select id="importKind"><option value="dictionary">Dictionary headwords</option><option value="corpus">Corpus-derived forms</option></select></label>
+      <label>Language<select id="importLanguage"><option value="amharic">Amharic</option><option value="english">English</option></select></label>
       <label>Vocabulary file<input id="dictionaryFile" type="file" accept=".txt,.dic,.words,.csv,.tsv,.json,.xlsx"></label>
       <button class="primary" type="submit">Import source</button>
     </form>
@@ -119,6 +139,6 @@
 
   <footer>Order matters: መቸ and ቸመ are different. No supplied symbol can be reused within one result. Dictionary-backed and corpus-only forms remain separately labeled.</footer>
 </main>
-<script src="/static/app.js?v=20261127-gemini-large-pages"></script>
+<script src="/static/app.js?v=20261129-filtered-writing"></script>
 </body>
 </html>
