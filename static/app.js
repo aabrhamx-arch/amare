@@ -238,7 +238,7 @@ function renderCreativeMessages(){
     const card=document.createElement("article");card.className="creative-message "+message.role;
     const role=document.createElement("strong");
     role.textContent=message.role!=="assistant"?"You":message.mode==="dictionary-search"?"Dictionary search":"Dictionary writer";
-    const text=document.createElement("p");text.textContent=message.text;
+    const text=document.createElement("p");text.textContent=message.role==="assistant"&&message.word_list_query?"Matching dictionary words:":message.text;
     card.append(role,text);
     if(message.role==="assistant"&&Array.isArray(message.detected_senses)&&message.detected_senses.length){
       const topics=document.createElement("p");topics.className="creative-topics";
@@ -252,11 +252,6 @@ function renderCreativeMessages(){
         message.entries.forEach(entry=>{
           const tile=document.createElement("div");tile.className="combination-tile word-list-tile";tile.setAttribute("role","listitem");
           const word=document.createElement("strong");word.textContent=entry.word;tile.appendChild(word);
-          if(entry.meaning&&entry.meaning!=="No imported gloss"){
-            const meaning=document.createElement("small");meaning.textContent=entry.meaning;tile.appendChild(meaning);
-          }
-          const sourceText=entry.sources&&entry.sources.length?"\nSource: "+entry.sources.join(", "):"";
-          tile.title=(entry.meaning&&entry.meaning!=="No imported gloss"?entry.meaning:"")+sourceText;
           grid.appendChild(tile);
         });
         card.appendChild(grid);

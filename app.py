@@ -433,6 +433,11 @@ def _gemini_api_key():
     return ""
 
 
+def _gemini_missing_key_message():
+    """Explain that cloud deployments need their own server-side API key."""
+    return "Gemini is not configured for this server. Set GEMINI_API_KEY in the server environment, then restart or redeploy it."
+
+
 def _gemini_cache_keys(rows, sense, glosses):
     keys = []
     for row in rows:
@@ -772,7 +777,7 @@ def _gemini_classify_batch(api_key, sense, description, batch):
 def _gemini_filter_records(rows, sense, progress_callback=None):
     api_key = _gemini_api_key()
     if not api_key:
-        raise ValueError("Gemini is not connected. Set GEMINI_API_KEY for your Windows user, then run the sense search again.")
+        raise ValueError(_gemini_missing_key_message())
     description = _SENSE_DESCRIPTIONS.get(sense)
     if not description:
         raise ValueError("Choose a sense from the list.")
@@ -1909,13 +1914,13 @@ def _run_creative_search_job(job_id, data):
         result_start = max(0, int(data.get("start", 0))) if is_word_list else 0
         result_limit = max(1, min(MAX_PAGE, int(data.get("limit", 100)))) if is_word_list else 50
         search_prompt = prompt or selected_sense
-        stage("Searching imported dictionary words and meanings")
+        stage("Searching imported dictionary words" if is_word_list else "Searching imported dictionary words and meanings")
         raw_words, detected_topics, total_matches = _creative_words_from_prompt(
             search_prompt, output_language, use_fallback=False, limit=result_limit,
             progress_callback=stage, sense_filter=selected_sense,
             word_length=data.get("word_length", ""), start=result_start
         )
-        stage("Preparing dictionary meanings and source details")
+        stage("Preparing the word list" if is_word_list else "Preparing dictionary meanings and source details")
         entries = _creative_dictionary_entries(
             raw_words, output_language, dictionary_language="amharic",
             skip_missing_gloss=output_language == "both",
@@ -1925,9 +1930,7 @@ def _run_creative_search_job(job_id, data):
             result_topics = detected_topics or ([selected_sense] if selected_sense else [])
             topic_text = ", ".join(result_topics) if result_topics else "your search"
             if is_word_list:
-                response_text = (
-                    f"Words matching {topic_text}. Each tile shows its imported meaning where available; hover over a tile to see its dictionary source."
-                )
+                response_text = f"Words matching {topic_text}."
             else:
                 response_text = (
                     f"Found {total_matches:,} matching Amharic dictionary words for {topic_text}. "
@@ -1937,9 +1940,13 @@ def _run_creative_search_job(job_id, data):
             result_topics = detected_topics or ([selected_sense] if selected_sense else [])
             topic_text = ", ".join(result_topics) if result_topics else "that request"
             response_text = (
+                f"I couldn't find matching Amharic dictionary words for {topic_text}. Try another emotion or topic."
+                if is_word_list else
                 f"I couldn't find matching Amharic dictionary entries for {topic_text}. "
                 "Try another emotion or topic, or import a dictionary with English meanings."
             )
+        if is_word_list:
+            entries = [{"word": entry["word"]} for entry in entries]
         result = {
             "text": response_text, "entries": entries, "words_used": total_matches,
             "detected_senses": result_topics if is_word_list else detected_topics,
@@ -2047,7 +2054,7 @@ def _normalize_creative_history(history):
 def _gemini_write_creative(prompt, history):
     api_key = _gemini_api_key()
     if not api_key:
-        raise ValueError("Gemini is not connected. Set GEMINI_API_KEY for your Windows user.")
+        raise ValueError(_gemini_missing_key_message())
     contents = []
     for item in _normalize_creative_history(history):
         role = "model" if item["role"] == "assistant" else "user"
