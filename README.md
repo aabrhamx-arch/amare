@@ -80,9 +80,21 @@ the Flask server.
 
 Use the Dictionary sources section to import TXT, DIC, WORDS, CSV, TSV, JSON or
 XLSX files. Select whether the file contains dictionary headwords or
-corpus-derived forms. User-added files are stored in
+corpus-derived forms. During local development, user-added files are stored in
 `data/sources/additional/`; the bundled starter lexicon and downloaded source
 files are preserved. You can remove only user-added files from the page.
+
+### Render persistence with Neon
+
+For Render, set `DATABASE_URL` to the Neon PostgreSQL connection string, and set
+`AWS_ENDPOINT_URL_S3`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_REGION`,
+and `NEON_STORAGE_BUCKET` (`dictionary`) from the Neon Object Storage connection
+settings. Keep all credentials in Render environment variables; do not commit
+them. With these settings, Gemini classifications and daily request counters use
+Neon PostgreSQL, while user-imported dictionary files are stored in the private
+Neon S3-compatible bucket and their metadata is indexed in PostgreSQL. Bundled
+dictionary files remain in the repository. When these variables are absent, the
+app retains its local SQLite and filesystem behavior for development.
 
 ### Dictionary chat and writing
 

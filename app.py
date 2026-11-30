@@ -9,6 +9,11 @@ from functools import lru_cache
 import threading, uuid, time
 from werkzeug.utils import secure_filename
 from flask import Response, stream_with_context
+from persistence import (
+    list_dictionary_sources, materialize_dictionary_source, object_storage_enabled,
+    postgres_enabled, read_classifications, remove_dictionary_source,
+    reserve_daily_request, store_dictionary_source, write_classifications,
+)
 
 app = Flask(__name__)
 MAX_PAGE = 500
@@ -411,24 +416,31 @@ def _read_gemini_cache(sense, keys, model=None):
             memory_key = (model, sense, digest)
             if memory_key in _GEMINI_MEMORY_CACHE:
                 cached[digest] = _GEMINI_MEMORY_CACHE[memory_key]
-    try:
-        if os.path.islink(GEMINI_SENSE_CACHE_PATH) or not _inside_project(GEMINI_SENSE_CACHE_PATH):
-            raise OSError("Cache file must stay inside the project.")
-        os.makedirs(os.path.dirname(GEMINI_SENSE_CACHE_PATH), exist_ok=True)
-        with sqlite3.connect(GEMINI_SENSE_CACHE_PATH, timeout=30) as db:
-            db.execute("CREATE TABLE IF NOT EXISTS classifications (model TEXT NOT NULL, sense TEXT NOT NULL, entry_hash TEXT NOT NULL, is_match INTEGER NOT NULL, PRIMARY KEY(model, sense, entry_hash))")
+    if postgres_enabled():
+        try:
             hashes = [digest for digest, _, _ in keys if digest not in cached]
-            for offset in range(0, len(hashes), 800):
-                batch = hashes[offset:offset + 800]
-                if not batch:
-                    continue
-                marks = ",".join("?" for _ in batch)
-                for digest, is_match in db.execute(
-                    f"SELECT entry_hash, is_match FROM classifications WHERE model=? AND sense=? AND entry_hash IN ({marks})",
-                    [model, sense, *batch]):
-                    cached[digest] = bool(is_match)
-    except sqlite3.Error as exc:
-        raise RuntimeError("The local Gemini classification cache could not be read.") from exc
+            cached.update(read_classifications(model, sense, hashes))
+        except Exception as exc:
+            raise RuntimeError("The Neon Gemini classification cache could not be read.") from exc
+    else:
+        try:
+            if os.path.islink(GEMINI_SENSE_CACHE_PATH) or not _inside_project(GEMINI_SENSE_CACHE_PATH):
+                raise OSError("Cache file must stay inside the project.")
+            os.makedirs(os.path.dirname(GEMINI_SENSE_CACHE_PATH), exist_ok=True)
+            with sqlite3.connect(GEMINI_SENSE_CACHE_PATH, timeout=30) as db:
+                db.execute("CREATE TABLE IF NOT EXISTS classifications (model TEXT NOT NULL, sense TEXT NOT NULL, entry_hash TEXT NOT NULL, is_match INTEGER NOT NULL, PRIMARY KEY(model, sense, entry_hash))")
+                hashes = [digest for digest, _, _ in keys if digest not in cached]
+                for offset in range(0, len(hashes), 800):
+                    batch = hashes[offset:offset + 800]
+                    if not batch:
+                        continue
+                    marks = ",".join("?" for _ in batch)
+                    for digest, is_match in db.execute(
+                        f"SELECT entry_hash, is_match FROM classifications WHERE model=? AND sense=? AND entry_hash IN ({marks})",
+                        [model, sense, *batch]):
+                        cached[digest] = bool(is_match)
+        except sqlite3.Error as exc:
+            raise RuntimeError("The local Gemini classification cache could not be read.") from exc
     with _GEMINI_CACHE_LOCK:
         for digest, is_match in cached.items():
             _GEMINI_MEMORY_CACHE[(model, sense, digest)] = is_match
@@ -441,6 +453,12 @@ def _write_gemini_cache(sense, values, model=None):
     model = model or GEMINI_MODEL
     with _GEMINI_CACHE_LOCK:
         _GEMINI_MEMORY_CACHE.update({(model, sense, digest): is_match for digest, is_match in values.items()})
+    if postgres_enabled():
+        try:
+            write_classifications(model, sense, values)
+        except Exception as exc:
+            raise RuntimeError("The Neon Gemini classification cache could not be written.") from exc
+        return
     try:
         if os.path.islink(GEMINI_SENSE_CACHE_PATH) or not _inside_project(GEMINI_SENSE_CACHE_PATH):
             raise OSError("Cache file must stay inside the project.")
@@ -455,6 +473,15 @@ def _write_gemini_cache(sense, values, model=None):
 
 def _reserve_gemini_call():
     """Bound the number of new Gemini requests accepted by this app each UTC day."""
+    if postgres_enabled():
+        today = time.strftime("%Y-%m-%d", time.gmtime())
+        try:
+            reserve_daily_request(today, GEMINI_DAILY_REQUEST_LIMIT)
+        except ValueError:
+            raise
+        except Exception as exc:
+            raise RuntimeError("The Gemini daily request limit could not be checked in Neon PostgreSQL.") from exc
+        return
     if os.path.islink(GEMINI_SENSE_CACHE_PATH) or not _inside_project(GEMINI_SENSE_CACHE_PATH):
         raise RuntimeError("The local Gemini cache must stay inside the project folder.")
     os.makedirs(os.path.dirname(GEMINI_SENSE_CACHE_PATH), exist_ok=True)
@@ -789,6 +816,11 @@ def _source_files():
                 )
                 category = "corpus" if is_corpus_source else "dictionary"
                 files.append((path, rel, rel, category, os.path.commonpath([os.path.abspath(path), os.path.abspath(os.path.join(SOURCES_DIR, "additional"))]) == os.path.abspath(os.path.join(SOURCES_DIR, "additional"))))
+    if object_storage_enabled():
+        for source in list_dictionary_sources():
+            path = materialize_dictionary_source(source)
+            source_id = source["source_id"]
+            files.append((path, source_id, source["filename"], source["kind"], True))
     return files
 
 
@@ -1860,7 +1892,10 @@ def creative_write():
 
 @app.get("/api/dictionary/sources")
 def dictionary_sources():
-    files = _source_files()
+    try:
+        files = _source_files()
+    except Exception as exc:
+        return jsonify(error=str(exc)), 503
     signature = []
     for path, *_ in files:
         try:
@@ -1901,39 +1936,59 @@ def dictionary_import():
     safe_name = secure_filename(uploaded.filename)
     if not safe_name:
         return jsonify(error="The uploaded filename is invalid."), 400
+    try:
+        persistent_storage = object_storage_enabled()
+    except Exception as exc:
+        return jsonify(error=str(exc)), 503
     target_dir = os.path.join(SOURCES_DIR, "additional")
-    if os.path.islink(target_dir) or not _inside_project(target_dir):
-        return jsonify(error="The dictionary source folder must remain inside the project folder."), 400
-    os.makedirs(target_dir, exist_ok=True)
+    if not persistent_storage:
+        if os.path.islink(target_dir) or not _inside_project(target_dir):
+            return jsonify(error="The dictionary source folder must remain inside the project folder."), 400
+        os.makedirs(target_dir, exist_ok=True)
     prefix = f"{language}_{category}__"
     base = prefix + safe_name
-    target = os.path.join(target_dir, base)
     stem, ext = os.path.splitext(base)
     version = 2
-    while os.path.exists(target):
-        target = os.path.join(target_dir, f"{stem}_{version}{ext}")
-        version += 1
+    if persistent_storage:
+        try:
+            existing = {source["source_id"] for source in list_dictionary_sources()}
+        except Exception as exc:
+            return jsonify(error="Neon object storage could not be reached."), 503
+        source_id = "additional/" + base
+        while source_id in existing:
+            base = f"{stem}_{version}{ext}"
+            source_id = "additional/" + base
+            version += 1
+        target = None
+    else:
+        target = os.path.join(target_dir, base)
+        while os.path.exists(target):
+            target = os.path.join(target_dir, f"{stem}_{version}{ext}")
+            base = os.path.basename(target)
+            version += 1
+        source_id = os.path.relpath(target, SOURCES_DIR).replace(os.sep, "/")
+    temp_dir = tempfile.gettempdir() if persistent_storage else target_dir
     temp_path = None
     try:
-        fd, temp_path = tempfile.mkstemp(prefix=".import-", dir=target_dir)
+        fd, temp_path = tempfile.mkstemp(prefix=".import-", suffix=extension, dir=temp_dir)
         os.close(fd)
         uploaded.save(temp_path)
         if os.path.getsize(temp_path) == 0:
             raise ValueError("The selected file is empty.")
-        os.replace(temp_path, target)
-        temp_path = None
-        _invalidate_word_cache()
-        words = _read_source_file(target, language)
+        words = _read_source_file(temp_path, language)
         if not words:
-            os.unlink(target)
-            return jsonify(error=f"No {language.title()} headwords were found in that file."), 400
-        return jsonify(message=f"Imported {len(set(words)):,} unique word forms.", source=os.path.relpath(target, SOURCES_DIR).replace(os.sep, "/"))
+            raise ValueError(f"No {language.title()} headwords were found in that file.")
+        size_bytes = os.path.getsize(temp_path)
+        if persistent_storage:
+            store_dictionary_source(source_id, base, language, category, temp_path, size_bytes)
+        else:
+            os.replace(temp_path, target)
+            temp_path = None
+        _invalidate_word_cache()
+        return jsonify(message=f"Imported {len(set(words)):,} unique word forms.", source=source_id)
     except Exception as exc:
         if temp_path and os.path.exists(temp_path):
             os.unlink(temp_path)
-        if os.path.exists(target):
-            try: os.unlink(target)
-            except OSError: pass
         _invalidate_word_cache()
         return jsonify(error=str(exc)), 400
 
@@ -1942,6 +1997,14 @@ def dictionary_import():
 def dictionary_remove_source():
     data = request.get_json(force=True)
     source_id = str(data.get("source", ""))
+    if not source_id.startswith("additional/"):
+        return jsonify(error="Only user-added files can be removed."), 400
+    try:
+        if object_storage_enabled() and remove_dictionary_source(source_id):
+            _invalidate_word_cache()
+            return jsonify(message="Imported source removed from Neon object storage.")
+    except Exception as exc:
+        return jsonify(error="The imported source could not be removed from Neon object storage."), 503
     additional_dir = os.path.abspath(os.path.join(SOURCES_DIR, "additional"))
     path = os.path.abspath(os.path.join(SOURCES_DIR, source_id.replace("/", os.sep)))
     try:
