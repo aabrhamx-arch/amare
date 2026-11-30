@@ -912,6 +912,8 @@ _EXPORT_JOBS = {}
 _EXPORT_JOBS_LOCK = threading.RLock()
 _MEANINGFUL_SEARCH_JOBS = {}
 _MEANINGFUL_SEARCH_JOBS_LOCK = threading.RLock()
+_MEANINGFUL_SEARCH_QUEUED_TTL = 120
+_MEANINGFUL_SEARCH_IDLE_TTL = 15 * 60
 _CREATIVE_SEARCH_JOBS = {}
 _CREATIVE_SEARCH_JOBS_LOCK = threading.RLock()
 
@@ -1155,6 +1157,27 @@ def _meaningful_search_job_view(job):
     return result
 
 
+def _meaningful_search_signature(data):
+    encoded = json.dumps(data, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def _expire_stale_meaningful_search(job, now):
+    status = job.get("status")
+    if status not in ("queued", "running"):
+        return False
+    ttl = _MEANINGFUL_SEARCH_QUEUED_TTL if status == "queued" else _MEANINGFUL_SEARCH_IDLE_TTL
+    if now - job.get("updated_at", now) <= ttl:
+        return False
+    job.update(
+        status="failed",
+        stage="Search stopped responding",
+        error="This search stopped making progress and was released. Start it again.",
+        updated_at=now,
+    )
+    return True
+
+
 def _run_meaningful_search_job(job_id, data):
     def report(done, total):
         with _MEANINGFUL_SEARCH_JOBS_LOCK:
@@ -1206,21 +1229,35 @@ def create_meaningful_search_job():
         if start < 0 or not 1 <= limit <= MAX_PAGE:
             raise ValueError(f"Start must be nonnegative and rows per page must be between 1 and {MAX_PAGE}.")
         now = time.time()
+        signature = _meaningful_search_signature(data)
         with _MEANINGFUL_SEARCH_JOBS_LOCK:
             for old_id, old_job in list(_MEANINGFUL_SEARCH_JOBS.items()):
+                _expire_stale_meaningful_search(old_job, now)
                 if old_job.get("status") in ("complete", "failed") and now - old_job.get("updated_at", now) > 3600:
                     _MEANINGFUL_SEARCH_JOBS.pop(old_id, None)
-            if any(job.get("status") in ("queued", "running")
-                   for job in _MEANINGFUL_SEARCH_JOBS.values()):
-                return jsonify(error="A Gemini word search is already running. Wait for it to finish before starting another."), 429
+            active_job = next((job for job in _MEANINGFUL_SEARCH_JOBS.values()
+                               if job.get("status") in ("queued", "running")), None)
+            if active_job is not None:
+                if active_job.get("query_signature") == signature:
+                    return jsonify(job_id=active_job["id"], status=active_job["status"], resumed=True), 202
+                return jsonify(error="A dictionary word search is still running. Retry the same filters to resume it, or wait for it to finish."), 429
             job_id = uuid.uuid4().hex
             _MEANINGFUL_SEARCH_JOBS[job_id] = {
                 "id": job_id, "status": "queued", "done": 0, "total": 0,
                 "stage": "Preparing matching word candidates", "error": None,
-                "result": None, "updated_at": now
+                "result": None, "query_signature": signature, "updated_at": now
             }
-        threading.Thread(target=_run_meaningful_search_job, args=(job_id, dict(data)),
-                         daemon=True, name=f"meaningful-search-{job_id[:8]}").start()
+        try:
+            threading.Thread(target=_run_meaningful_search_job, args=(job_id, dict(data)),
+                             daemon=True, name=f"meaningful-search-{job_id[:8]}").start()
+        except Exception as exc:
+            with _MEANINGFUL_SEARCH_JOBS_LOCK:
+                job = _MEANINGFUL_SEARCH_JOBS.get(job_id)
+                if job is not None:
+                    job.update(status="failed", stage="Search could not start",
+                               error="The dictionary search could not be started. Please retry.",
+                               updated_at=time.time())
+            raise RuntimeError("The dictionary search could not be started. Please retry.") from exc
         return jsonify(job_id=job_id, status="queued"), 202
     except Exception as exc:
         return jsonify(error=str(exc)), 400
@@ -1232,6 +1269,7 @@ def meaningful_search_job_status(job_id):
         job = _MEANINGFUL_SEARCH_JOBS.get(job_id)
         if job is None:
             return jsonify(error="The Gemini search job was not found. It may have expired or the app restarted."), 404
+        _expire_stale_meaningful_search(job, time.time())
         return jsonify(_meaningful_search_job_view(job))
 
 
