@@ -129,6 +129,7 @@ LATIN_RE = re.compile(r"[A-Za-z]")
 LATIN_WORD_RE = re.compile(r"^[A-Za-z]+(?:['’\-][A-Za-z]+)*$")
 _WORD_CACHE_SIGNATURE = None
 _WORD_CACHE = None
+_WORD_CACHE_LOCK = threading.RLock()
 _SENSE_CACHE_SIGNATURE = None
 _SENSE_GLOSSES = {}
 GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-flash-latest")
@@ -251,8 +252,8 @@ def _extract_words(values, language="amharic"):
                 yield token
 
 
-def _read_source_file(path, language="amharic"):
-    """Read supported dictionary formats and retain extracted word forms only."""
+def _iter_source_words(path, language="amharic"):
+    """Yield extracted words from supported source formats without materializing a file."""
     ext = os.path.splitext(path)[1].lower()
     try:
         if ext in (".txt", ".dic", ".words", ".tsv", ".csv"):
@@ -267,12 +268,12 @@ def _read_source_file(path, language="amharic"):
                     values = (line.split("#", 1)[0] for line in f)
                 else:
                     values = f
-                return list(_extract_words(values, language))
+                yield from _extract_words(values, language)
         elif ext == ".json":
             with open(path, encoding="utf-8-sig", errors="replace") as f:
                 data = json.load(f)
                 values = _english_strings_from_json(data) if language == "english" else _strings_from_json(data)
-                return list(_extract_words(values, language))
+                yield from _extract_words(values, language)
         elif ext == ".xlsx":
             from openpyxl import load_workbook
             wb = load_workbook(path, read_only=True, data_only=True)
@@ -280,14 +281,17 @@ def _read_source_file(path, language="amharic"):
                 values = ((row[0] for ws in wb.worksheets for row in ws.iter_rows(values_only=True) if row)
                           if language == "english"
                           else (cell for ws in wb.worksheets for row in ws.iter_rows(values_only=True) for cell in row))
-                return list(_extract_words(values, language))
+                yield from _extract_words(values, language)
             finally:
                 wb.close()
-        else:
-            return []
     except Exception:
         # A damaged/unsupported source must not prevent the remaining dictionaries loading.
-        return []
+        return
+
+
+def _read_source_file(path, language="amharic"):
+    """Read extracted word forms for upload validation and small one-off operations."""
+    return list(_iter_source_words(path, language))
 
 
 def _json_entry_rows(value):
@@ -350,7 +354,14 @@ def _read_sense_glosses(path):
         return
 
 
-def _load_sense_gloss_cache(progress_callback=None):
+def _sense_gloss_source_files(files=None):
+    files = _source_files() if files is None else files
+    return [(path, source_id) for path, source_id, _label, category, _removable in files
+            if category == "dictionary" and not source_id.startswith("builtin:")
+            and _source_language(source_id) == "amharic"]
+
+
+def _load_sense_gloss_cache(progress_callback=None, words=None):
     global _SENSE_CACHE_SIGNATURE, _SENSE_GLOSSES
     files = _source_files()
     signature = []
@@ -361,15 +372,32 @@ def _load_sense_gloss_cache(progress_callback=None):
         except OSError:
             signature.append((path, -1, -1))
     signature = tuple(signature)
+    if words is not None:
+        target_words = {unicodedata.normalize("NFC", str(word).strip()) for word in words
+                        if ETHIOPIC_RE.fullmatch(unicodedata.normalize("NFC", str(word).strip()))}
+        if not target_words:
+            return {}
+        if _SENSE_CACHE_SIGNATURE == signature and target_words.issubset(_SENSE_GLOSSES):
+            return {word: _SENSE_GLOSSES[word] for word in target_words}
+        glosses = {}
+        eligible_files = _sense_gloss_source_files(files)
+        for index, (path, _source_id) in enumerate(eligible_files, 1):
+            if progress_callback:
+                progress_callback(f"Loading dictionary meanings ({index}/{len(eligible_files)} source files)")
+            for word, gloss in _read_sense_glosses(path):
+                word = unicodedata.normalize("NFC", word)
+                if word not in target_words:
+                    continue
+                glosses.setdefault(word, set()).add(unicodedata.normalize("NFC", gloss).casefold())
+        return {word: tuple(values) for word, values in glosses.items()}
+
     if _SENSE_CACHE_SIGNATURE is not None and signature == _SENSE_CACHE_SIGNATURE:
         if progress_callback:
             progress_callback("Using cached dictionary meanings")
         return _SENSE_GLOSSES
 
     glosses = {}
-    eligible_files = [(path, source_id) for path, source_id, _label, category, _removable in files
-                      if category == "dictionary" and not source_id.startswith("builtin:")
-                      and _source_language(source_id) == "amharic"]
+    eligible_files = _sense_gloss_source_files(files)
     for index, (path, source_id) in enumerate(eligible_files, 1):
         if progress_callback:
             progress_callback(f"Loading dictionary meanings ({index}/{len(eligible_files)} source files)")
@@ -754,7 +782,7 @@ def _gemini_filter_records(rows, sense, progress_callback=None):
         if progress_callback:
             progress_callback(0, 0)
         return []
-    glosses = _load_sense_gloss_cache()
+    glosses = _load_sense_gloss_cache(words=(row.get("word", "") for row in rows))
     keys = _gemini_cache_keys(rows, sense, glosses)
     cached = {}
     for model in tuple(dict.fromkeys((GEMINI_MODEL, *GEMINI_FALLBACK_MODELS))):
@@ -831,12 +859,25 @@ def _source_files():
 
 
 def _read_builtin_file(path):
-    with open(path, encoding="utf-8-sig", errors="replace") as f:
-        return [unicodedata.normalize("NFC", line.strip()) for line in f
-                if line.strip() and not line.lstrip().startswith("#")]
+    return list(_iter_builtin_file(path))
+
+
+def _iter_builtin_file(path):
+    try:
+        with open(path, encoding="utf-8-sig", errors="replace") as f:
+            for line in f:
+                if line.strip() and not line.lstrip().startswith("#"):
+                    yield unicodedata.normalize("NFC", line.strip())
+    except OSError:
+        return
 
 
 def _load_word_cache():
+    with _WORD_CACHE_LOCK:
+        return _load_word_cache_impl()
+
+
+def _load_word_cache_impl():
     global _WORD_CACHE_SIGNATURE, _WORD_CACHE
     files = _source_files()
     signature = []
@@ -852,35 +893,56 @@ def _load_word_cache():
 
     source_info, word_sources, raw_count = [], {}, 0
     for (path, source_id, label, category, removable) in files:
-        ext = os.path.splitext(path)[1].lower()
+        source_bit = 1 << len(source_info)
         language = _source_language(source_id)
-        try:
-            values = _read_builtin_file(path) if source_id.startswith("builtin:") else _read_source_file(path, language)
-        except Exception:
-            values = []
         pattern = ETHIOPIC_RE if language == "amharic" else LATIN_WORD_RE
-        cleaned = [unicodedata.normalize("NFC", word.strip()) for word in values
-                   if word and word.strip() and pattern.fullmatch(unicodedata.normalize("NFC", word.strip()))]
-        if not cleaned:
-            continue
-        unique_in_source = set(cleaned)
+        source_word_count = 0
+        if source_id.startswith("builtin:"):
+            try:
+                values = _iter_builtin_file(path)
+            except Exception:
+                values = []
+        else:
+            values = _iter_source_words(path, language)
+        for raw_word in values:
+            if not raw_word or not raw_word.strip():
+                continue
+            word = unicodedata.normalize("NFC", raw_word.strip())
+            if not pattern.fullmatch(word):
+                continue
+            raw_count += 1
+            source_mask = word_sources.get(word, 0)
+            if not source_mask & source_bit:
+                word_sources[word] = source_mask | source_bit
+                source_word_count += 1
         source_info.append({"id": source_id, "name": label, "kind": category,
-                            "language": language, "words": len(unique_in_source), "removable": removable})
-        raw_count += len(cleaned)
-        for word in unique_in_source:
-            word_sources.setdefault(word, set()).add(source_id)
-    word_sources = {word: tuple(sorted(sources)) for word, sources in word_sources.items()}
+                            "language": language, "words": source_word_count, "removable": removable})
     duplicates = raw_count - len(word_sources)
     _WORD_CACHE_SIGNATURE = signature
-    _WORD_CACHE = (tuple(sorted(word_sources)), duplicates, source_info, word_sources)
+    _WORD_CACHE = (sorted(word_sources), duplicates, source_info, word_sources)
     return _WORD_CACHE
+
+
+def _source_mask_for_ids(source_info):
+    return {source["id"]: 1 << index for index, source in enumerate(source_info)}
+
+
+def _word_source_ids(word_sources, word, source_info):
+    mask = word_sources.get(word, 0)
+    result = []
+    while mask:
+        low_bit = mask & -mask
+        index = low_bit.bit_length() - 1
+        if index < len(source_info):
+            result.append(source_info[index]["id"])
+        mask ^= low_bit
+    return result
 
 
 def _invalidate_word_cache():
     global _WORD_CACHE_SIGNATURE, _WORD_CACHE, _SENSE_CACHE_SIGNATURE, _SENSE_GLOSSES
     _WORD_CACHE_SIGNATURE, _WORD_CACHE = None, None
     _SENSE_CACHE_SIGNATURE, _SENSE_GLOSSES = None, {}
-    _matching_records.cache_clear()
 
 
 def _make_export_temp(suffix):
@@ -1040,48 +1102,96 @@ def _filter_values(data):
             "sense": _normalized_sense(data.get("sense", ""))}
 
 
-@lru_cache(maxsize=2)
-def _matching_records(symbols, lo, hi, signature):
-    """Cache the unfiltered candidate set for paging and filter changes."""
+def _iter_matching_records(symbols, lo, hi, filters=None, progress_callback=None):
+    """Yield matching rows one at a time instead of caching a row object per word."""
+    filters = filters or {}
     words, _, source_info, word_sources = _WORD_CACHE
     info_by_id = {source["id"]: source for source in source_info}
-    rows = []
-    for word in words:
+    source_masks = _source_mask_for_ids(source_info)
+    dictionary_mask = sum(
+        1 << index for index, source in enumerate(source_info)
+        if source.get("kind") == "dictionary"
+    )
+    source_filter_mask = source_masks.get(filters.get("source", ""), 0)
+    for index, word in enumerate(words, 1):
+        if progress_callback and index % 25000 == 0:
+            progress_callback(index, len(words))
         parsed = parse_word(word, symbols)
         if parsed is None or not lo <= len(parsed) <= hi:
             continue
-        sources = word_sources.get(word, ())
-        has_dictionary_source = any(info_by_id.get(source, {}).get("kind") == "dictionary" for source in sources)
+        if filters.get("length") and str(len(parsed)) != filters["length"]:
+            continue
+        if filters.get("search") and filters["search"] not in word.casefold():
+            continue
+        if filters.get("first_symbol") and filters["first_symbol"] != parsed[0]:
+            continue
+        if filters.get("last_symbol") and filters["last_symbol"] != parsed[-1]:
+            continue
+        source_mask = word_sources.get(word, 0)
+        if filters.get("source") and not source_mask & source_filter_mask:
+            continue
+        has_dictionary_source = bool(source_mask & dictionary_mask)
         kind = "dictionary" if has_dictionary_source else "corpus"
-        rows.append({"word": word, "length": len(parsed), "first_symbol": parsed[0],
-                     "last_symbol": parsed[-1], "sources": list(sources),
-                     "source_names": [info_by_id[source]["name"] for source in sources if source in info_by_id],
-                     "verification": "Dictionary source" if has_dictionary_source else "Corpus only",
-                     "verified": has_dictionary_source, "kind": kind})
-    return tuple(rows)
+        if filters.get("kind") in ("dictionary", "corpus") and filters["kind"] != kind:
+            continue
+        sources = _word_source_ids(word_sources, word, source_info)
+        yield {"word": word, "length": len(parsed), "first_symbol": parsed[0],
+               "last_symbol": parsed[-1], "sources": sources,
+               "source_names": [info_by_id[source]["name"] for source in sources if source in info_by_id],
+               "verification": "Dictionary source" if has_dictionary_source else "Corpus only",
+               "verified": has_dictionary_source, "kind": kind}
 
 
 def meaningful_records(data, symbols, lo, hi, progress_callback=None):
-    """Return filtered dictionary candidates, using Gemini for sense classification."""
+    """Return matching candidates; API paging uses meaningful_page to bound memory."""
     _load_word_cache()
-    rows = _matching_records(tuple(symbols), lo, hi, _WORD_CACHE_SIGNATURE)
     filters = _filter_values(data or {})
-    filtered = []
-    for row in rows:
-        if filters["length"] and str(row["length"]) != filters["length"]:
-            continue
-        if filters["search"] and filters["search"] not in row["word"].casefold():
-            continue
-        if filters["first_symbol"] and filters["first_symbol"] != row["first_symbol"]:
-            continue
-        if filters["last_symbol"] and filters["last_symbol"] != row["last_symbol"]:
-            continue
-        if filters["source"] and filters["source"] not in row["sources"]:
-            continue
-        if filters["kind"] in ("dictionary", "corpus") and filters["kind"] != row["kind"]:
-            continue
-        filtered.append(row)
-    return _gemini_filter_records(filtered, filters["sense"], progress_callback) if filters["sense"] else filtered
+    if filters["sense"]:
+        candidates = []
+        for row in _iter_matching_records(symbols, lo, hi, filters):
+            candidates.append(row)
+            if len(candidates) > GEMINI_SENSE_MAX_WORDS:
+                raise ValueError(
+                    f"Gemini found more than {GEMINI_SENSE_MAX_WORDS:,} candidate words, above the "
+                    f"{GEMINI_SENSE_MAX_WORDS:,} per-search limit. Narrow by length, source, "
+                    "starting/ending symbol, or word search."
+                )
+        return _gemini_filter_records(candidates, filters["sense"], progress_callback)
+    candidates = list(_iter_matching_records(symbols, lo, hi, filters))
+    return candidates
+
+
+def meaningful_page(data, symbols, lo, hi, start, limit, progress_callback=None):
+    """Count all matches but retain only one page unless Gemini must classify them."""
+    _load_word_cache()
+    filters = _filter_values(data or {})
+    if filters["sense"]:
+        candidates = []
+        for row in _iter_matching_records(symbols, lo, hi, filters):
+            candidates.append(row)
+            if len(candidates) > GEMINI_SENSE_MAX_WORDS:
+                raise ValueError(
+                    f"Gemini found more than {GEMINI_SENSE_MAX_WORDS:,} candidate words, above the "
+                    f"{GEMINI_SENSE_MAX_WORDS:,} per-search limit. Narrow by length, source, "
+                    "starting/ending symbol, or word search."
+                )
+        rows = _gemini_filter_records(candidates, filters["sense"], progress_callback)
+        total = len(rows)
+        verified_count = sum(1 for row in rows if row["verified"])
+        page = rows[start:start + limit]
+    else:
+        total = verified_count = 0
+        page = []
+        for row in _iter_matching_records(symbols, lo, hi, filters, progress_callback):
+            if start <= total < start + limit:
+                page.append(row)
+            total += 1
+            if row["verified"]:
+                verified_count += 1
+    return {"start": start, "end": start + len(page), "total": total,
+            "results": [row["word"] for row in page], "records": page,
+            "verified_count": verified_count, "corpus_count": total - verified_count,
+            "has_more": start + len(page) < total}
 
 
 def meaningful_words(data, symbols, lo, hi):
@@ -1144,16 +1254,10 @@ def meaningful():
     try:
         data = request.get_json(force=True)
         symbols, _, lo, hi = config(data)
-        rows = meaningful_records(data, symbols, lo, hi)
         start = int(data.get("start", 0))
         limit = max(1, min(MAX_PAGE, int(data.get("limit", 100))))
         if start < 0: raise ValueError("Start cannot be negative.")
-        page = rows[start:start+limit]
-        verified_count = sum(1 for row in rows if row["verified"])
-        return jsonify(start=start, end=start+len(page), total=len(rows),
-                       results=[row["word"] for row in page], records=page,
-                       verified_count=verified_count, corpus_count=len(rows)-verified_count,
-                       has_more=start+len(page)<len(rows))
+        return jsonify(meaningful_page(data, symbols, lo, hi, start, limit))
     except Exception as e:
         return jsonify(error=str(e)), 400
 
@@ -1187,14 +1291,20 @@ def _expire_stale_meaningful_search(job, now):
 
 
 def _run_meaningful_search_job(job_id, data):
+    is_sense_search = bool(_filter_values(data).get("sense"))
+
     def report(done, total):
         with _MEANINGFUL_SEARCH_JOBS_LOCK:
             job = _MEANINGFUL_SEARCH_JOBS.get(job_id)
             if job is None:
                 return
             job["done"], job["total"] = done, total
-            job["stage"] = (f"Classifying {done:,} of {total:,} candidate words with Gemini"
-                            if total else "Preparing matching word candidates")
+            if is_sense_search:
+                job["stage"] = (f"Classifying {done:,} of {total:,} candidate words with Gemini"
+                                if total else "Preparing matching word candidates")
+            else:
+                job["stage"] = (f"Scanning dictionary words ({done:,} of {total:,})"
+                                if total else "Preparing matching word candidates")
             job["updated_at"] = time.time()
 
     try:
@@ -1203,17 +1313,9 @@ def _run_meaningful_search_job(job_id, data):
             if job is not None:
                 job.update(status="running", stage="Loading dictionary words", updated_at=time.time())
         symbols, _, lo, hi = config(data)
-        rows = meaningful_records(data, symbols, lo, hi, progress_callback=report)
         start = max(0, int(data.get("start", 0)))
         limit = max(1, min(MAX_PAGE, int(data.get("limit", 100))))
-        page = rows[start:start + limit]
-        result = {
-            "start": start, "end": start + len(page), "total": len(rows),
-            "results": [row["word"] for row in page], "records": page,
-            "verified_count": sum(1 for row in rows if row["verified"]),
-            "corpus_count": sum(1 for row in rows if not row["verified"]),
-            "has_more": start + len(page) < len(rows)
-        }
+        result = meaningful_page(data, symbols, lo, hi, start, limit, progress_callback=report)
         with _MEANINGFUL_SEARCH_JOBS_LOCK:
             job = _MEANINGFUL_SEARCH_JOBS.get(job_id)
             if job is not None:
@@ -1292,14 +1394,14 @@ def _creative_dictionary_entries(raw_words, output_language, dictionary_language
     del words
     info_by_id = {source["id"]: source for source in source_info}
     source_language = dictionary_language or ("amharic" if output_language == "both" else output_language)
-    glosses = _load_sense_gloss_cache() if source_language == "amharic" else {}
+    glosses = _load_sense_gloss_cache(words=raw_words) if source_language == "amharic" else {}
     entries, seen = [], set()
     for raw_word in raw_words:
         word = unicodedata.normalize("NFC", str(raw_word).strip())
         if not word or word in seen:
             continue
         seen.add(word)
-        source_ids = word_sources.get(word, ())
+        source_ids = _word_source_ids(word_sources, word, source_info)
         dictionary_sources = [
             info_by_id[source_id] for source_id in source_ids
             if source_id in info_by_id
@@ -1520,20 +1622,14 @@ def _creative_words_from_prompt(prompt, output_language, use_fallback=True, limi
                                 progress_callback=None, sense_filter="", word_length="", start=0):
     """Find dictionary-backed Amharic vocabulary locally, without spending Gemini quota."""
     all_words, _, source_info, word_sources = _load_word_cache()
-    info_by_id = {source["id"]: source for source in source_info}
     dictionary_source_ids = {
-        source_id for source_id, info in info_by_id.items()
-        if info.get("kind") == "dictionary" and info.get("language") == "amharic"
+        source["id"] for source in source_info
+        if source.get("kind") == "dictionary" and source.get("language") == "amharic"
     }
-    if progress_callback:
-        progress_callback("Collecting imported Amharic dictionary words", 0, len(all_words))
-    words = []
-    for index, word in enumerate(all_words, 1):
-        if any(source_id in dictionary_source_ids for source_id in word_sources.get(word, ())):
-            words.append(word)
-        if progress_callback and index % 50000 == 0:
-            progress_callback("Collecting imported Amharic dictionary words", index, len(all_words))
-    glosses = _load_sense_gloss_cache(progress_callback=progress_callback)
+    dictionary_mask = sum(
+        1 << index for index, source in enumerate(source_info)
+        if source["id"] in dictionary_source_ids
+    )
     selected_sense = str(sense_filter or "").strip()
     topics = []
     if selected_sense:
@@ -1575,38 +1671,73 @@ def _creative_words_from_prompt(prompt, output_language, use_fallback=True, limi
     except (TypeError, ValueError):
         raise ValueError("Choose a valid word-list page.") from None
 
+    direct_matches = {}
     if progress_callback:
-        progress_callback("Matching the request against dictionary words", 0, len(words))
-    ranked = []
-    for index, word in enumerate(words, 1):
+        progress_callback("Matching the request against dictionary headwords", 0, len(all_words))
+    for index, word in enumerate(all_words, 1):
+        if not word_sources.get(word, 0) & dictionary_mask:
+            continue
         if progress_callback and index % 10000 == 0:
-            progress_callback("Matching the request against dictionary words", index, len(words))
-        normalized_word = unicodedata.normalize("NFC", word).casefold()
+            progress_callback("Matching the request against dictionary headwords", index, len(all_words))
         if required_length is not None and sum(1 for char in word if "\u1200" <= char <= "\u137F") != required_length:
             continue
-        word_glosses = tuple(unicodedata.normalize("NFC", gloss).casefold()
-                             for gloss in glosses.get(word, ()))
-        if output_language == "both" and not word_glosses:
+        normalized_word = unicodedata.normalize("NFC", word).casefold()
+        direct_topics = {
+            topic for topic, aliases in aliases_by_topic.items()
+            if any(_creative_alias_matches_normalized(normalized_word, alias)
+                   for alias in (*aliases["english"], *aliases["amharic"], topic))
+        }
+        direct_terms = {term for term in query_terms
+                        if _creative_alias_matches_normalized(normalized_word, term)}
+        if direct_topics or direct_terms:
+            direct_matches[word] = (normalized_word, direct_topics, direct_terms)
+
+    topic_gloss_matches = {}
+    term_gloss_matches = {}
+    direct_words_with_gloss = set()
+    eligible_files = _sense_gloss_source_files()
+    if progress_callback:
+        progress_callback("Searching imported dictionary meanings", 0, len(eligible_files))
+    for file_index, (path, _source_id) in enumerate(eligible_files, 1):
+        if progress_callback:
+            progress_callback(f"Searching dictionary meanings ({file_index}/{len(eligible_files)} source files)")
+        for word, gloss in _read_sense_glosses(path):
+            word = unicodedata.normalize("NFC", word)
+            if not word_sources.get(word, 0) & dictionary_mask:
+                continue
+            if required_length is not None and sum(1 for char in word if "\u1200" <= char <= "\u137F") != required_length:
+                continue
+            normalized_gloss = unicodedata.normalize("NFC", gloss).casefold()
+            if word in direct_matches:
+                direct_words_with_gloss.add(word)
+            for topic, aliases in aliases_by_topic.items():
+                if any(_creative_alias_matches_normalized(
+                        normalized_gloss, alias) for alias in (*aliases["english"], *aliases["amharic"], topic)):
+                    topic_gloss_matches.setdefault(word, set()).add(topic)
+            for term in query_terms:
+                if _creative_alias_matches_normalized(normalized_gloss, term):
+                    term_gloss_matches.setdefault(word, set()).add(term)
+
+    ranked = []
+    candidate_words = set(direct_matches).union(topic_gloss_matches, term_gloss_matches)
+    for word in candidate_words:
+        normalized_word, direct_topics, direct_terms = direct_matches.get(
+            word, (unicodedata.normalize("NFC", word).casefold(), set(), set())
+        )
+        word_gloss_topics = topic_gloss_matches.get(word, set())
+        word_gloss_terms = term_gloss_matches.get(word, set())
+        has_gloss = word in direct_words_with_gloss or bool(word_gloss_topics or word_gloss_terms)
+        if output_language == "both" and not has_gloss:
             continue
-        word_sources_count = sum(1 for source_id in word_sources.get(word, ())
-                                 if source_id in info_by_id and info_by_id[source_id].get("kind") == "dictionary")
         score = 0
         matched_topics = 0
-        for topic, aliases in aliases_by_topic.items():
-            aliases_all = (*aliases["english"], *aliases["amharic"], topic)
-            direct = any(_creative_alias_matches_normalized(normalized_word, alias) for alias in aliases_all)
-            gloss_match = any(_creative_alias_matches_normalized(gloss, alias)
-                              for gloss in word_glosses for alias in aliases_all)
-            if direct or gloss_match:
+        for topic in aliases_by_topic:
+            if topic in direct_topics or topic in word_gloss_topics:
                 matched_topics += 1
-                score += (12 if direct else 7) + (3 if word_glosses else 0)
-        if query_terms:
-            direct_hits = sum(1 for term in query_terms
-                              if _creative_alias_matches_normalized(normalized_word, term))
-            gloss_hits = sum(1 for term in query_terms
-                             if any(_creative_alias_matches_normalized(gloss, term) for gloss in word_glosses))
-            score += direct_hits * 10 + gloss_hits * 6
+                score += (12 if topic in direct_topics else 7) + (3 if has_gloss else 0)
+        score += len(direct_terms) * 10 + len(word_gloss_terms) * 6
         if score:
+            word_sources_count = (word_sources.get(word, 0) & dictionary_mask).bit_count()
             ranked.append((score, matched_topics, word_sources_count, word))
 
     ranked.sort(key=lambda row: (-row[0], -row[1], -row[2], len(row[3]), row[3]))
@@ -1638,8 +1769,9 @@ def _creative_words_from_prompt(prompt, output_language, use_fallback=True, limi
         fallback.extend(fallback_aliases.get(topic, (topic,)))
     if not fallback:
         fallback = ["ሰው", "ልብ", "ሕይወት", "ፍቅር", "ተስፋ", "ሰላም", "ቤት", "አበባ"]
-    available = set(words)
-    raw_words = list(dict.fromkeys(word for word in fallback if word in available))[:30]
+    raw_words = list(dict.fromkeys(
+        word for word in fallback if word_sources.get(word, 0) & dictionary_mask
+    ))[:30]
     return raw_words, topics, len(raw_words)
 
 
@@ -1655,7 +1787,7 @@ def _rank_filtered_words_for_writing(prompt, words, sense_filter="", limit=MAX_C
         query_terms = [token.casefold() for token in re.findall(
             r"[A-Za-z][A-Za-z'-]*|[\u1200-\u137F]+", prompt
         ) if token.casefold() not in _CREATIVE_PROMPT_STOPWORDS and len(token) > 1]
-    glosses = _load_sense_gloss_cache()
+    glosses = _load_sense_gloss_cache(words=words)
     ranked = []
     for index, word in enumerate(words):
         normalized_word = unicodedata.normalize("NFC", word).casefold()
@@ -2042,7 +2174,7 @@ def _creative_write_sync(data, progress_callback=None):
             source_language = "amharic"
             raw_words = []
             for row in matched:
-                source_ids = word_sources.get(row["word"], ())
+                source_ids = _word_source_ids(word_sources, row["word"], source_info)
                 if any(source_id in info_by_id
                        and info_by_id[source_id].get("kind") == "dictionary"
                        and info_by_id[source_id].get("language", "amharic") == source_language
@@ -2163,9 +2295,9 @@ def dictionary_sources():
                 "words": cache_sources.get(source_id, {}).get("words"), "removable": removable}
                for _path, source_id, label, kind, removable in files]
     if cache:
-        source_kinds = {source["id"]: source["kind"] for source in cache[2]}
-        verified = sum(1 for source_ids in cache[3].values()
-                       if any(source_kinds.get(source_id) == "dictionary" for source_id in source_ids))
+        dictionary_mask = sum(1 << index for index, source in enumerate(cache[2])
+                              if source.get("kind") == "dictionary")
+        verified = sum(1 for source_mask in cache[3].values() if source_mask & dictionary_mask)
         return jsonify(sources=sources, loaded=True, total_words=len(cache[0]),
                        duplicates_removed=cache[1], verified_words=verified,
                        corpus_words=len(cache[0])-verified)
