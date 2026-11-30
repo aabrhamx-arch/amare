@@ -322,29 +322,32 @@ def _sense_glosses_from_row(row):
 
 
 def _read_sense_glosses(path):
-    """Read bilingual dictionary glosses without changing the headword importer."""
+    """Yield bilingual dictionary glosses without buffering a whole source file."""
     ext = os.path.splitext(path)[1].lower()
     try:
         if ext == ".json":
             with open(path, encoding="utf-8-sig", errors="replace") as f:
                 rows = _json_entry_rows(json.load(f))
-                return [entry for row in rows for entry in _sense_glosses_from_row(row)]
+                for row in rows:
+                    yield from _sense_glosses_from_row(row)
+            return
         if ext == ".xlsx":
             from openpyxl import load_workbook
             wb = load_workbook(path, read_only=True, data_only=True)
             try:
-                return [entry for ws in wb.worksheets for row in ws.iter_rows(values_only=True)
-                        for entry in _sense_glosses_from_row(row)]
+                for ws in wb.worksheets:
+                    for row in ws.iter_rows(values_only=True):
+                        yield from _sense_glosses_from_row(row)
             finally:
                 wb.close()
+            return
         if ext in (".txt", ".dic", ".words", ".tsv", ".csv"):
             delimiter = "," if ext == ".csv" else "\t"
             with open(path, encoding="utf-8-sig", errors="replace", newline="") as f:
-                return [entry for row in csv.reader(f, delimiter=delimiter)
-                        for entry in _sense_glosses_from_row(row)]
+                for row in csv.reader(f, delimiter=delimiter):
+                    yield from _sense_glosses_from_row(row)
     except Exception:
-        return []
-    return []
+        return
 
 
 def _load_sense_gloss_cache(progress_callback=None):
