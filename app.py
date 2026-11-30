@@ -1469,7 +1469,9 @@ _CREATIVE_TOPIC_ALIASES = {
 _CREATIVE_PROMPT_STOPWORDS = {
     "a", "an", "and", "about", "all", "beautiful", "create", "for", "give", "make",
     "me", "my", "of", "on", "please", "poem", "poetry", "short", "story", "the",
-    "to", "write", "using", "with", "song", "lyrics", "ስለ", "ላይ", "ግጥም", "ጻፍ",
+    "to", "write", "using", "with", "song", "lyrics", "find", "show", "list", "search",
+    "look", "up", "word", "words", "dictionary", "related", "vocabulary", "terms", "sense",
+    "ስለ", "ላይ", "ግጥም", "ጻፍ",
     "ጻፊ", "ውብ", "እባክህ", "እባክሽ", "ስጠኝ", "በ", "የ", "እና", "አንድ",
 }
 
@@ -1512,7 +1514,7 @@ def _detect_creative_topics(prompt):
 
 
 def _creative_words_from_prompt(prompt, output_language, use_fallback=True, limit=50,
-                                progress_callback=None):
+                                progress_callback=None, sense_filter="", word_length="", start=0):
     """Find dictionary-backed Amharic vocabulary locally, without spending Gemini quota."""
     all_words, _, source_info, word_sources = _load_word_cache()
     info_by_id = {source["id"]: source for source in source_info}
@@ -1529,15 +1531,46 @@ def _creative_words_from_prompt(prompt, output_language, use_fallback=True, limi
         if progress_callback and index % 50000 == 0:
             progress_callback("Collecting imported Amharic dictionary words", index, len(all_words))
     glosses = _load_sense_gloss_cache(progress_callback=progress_callback)
-    topics = _detect_creative_topics(prompt)
+    selected_sense = str(sense_filter or "").strip()
+    topics = []
+    if selected_sense:
+        normalized_sense = _normalized_sense(selected_sense)
+        if normalized_sense not in _SENSE_DESCRIPTIONS:
+            raise ValueError("Choose a valid dictionary sense.")
+        topics = [topic for topic in _CREATIVE_TOPIC_ALIASES
+                  if _normalized_sense(topic) == normalized_sense]
+        if not topics:
+            topics = [topic for topic, aliases in _CREATIVE_TOPIC_ALIASES.items()
+                      if any(_normalized_sense(alias) == normalized_sense
+                             for alias in (*aliases["english"], *aliases["amharic"]))][:1]
+    if not topics and not selected_sense:
+        topics = _detect_creative_topics(prompt)
 
     if topics:
         aliases_by_topic = {topic: _CREATIVE_TOPIC_ALIASES[topic] for topic in topics}
         query_terms = []
+    elif selected_sense:
+        description = _SENSE_DESCRIPTIONS.get(_normalized_sense(selected_sense), "")
+        query_terms = list(dict.fromkeys(
+            [selected_sense.casefold()] + re.findall(r"[A-Za-z][A-Za-z'-]*|[\u1200-\u137F]+", description.casefold())
+        ))
+        aliases_by_topic = {}
     else:
         aliases_by_topic = {}
         query_terms = [token for token in re.findall(r"[A-Za-z][A-Za-z'-]*|[\u1200-\u137F]+", prompt)
                        if token.casefold() not in _CREATIVE_PROMPT_STOPWORDS and len(token) > 1]
+
+    try:
+        required_length = int(word_length) if str(word_length or "").strip() else None
+    except (TypeError, ValueError):
+        raise ValueError("Choose a valid word length.") from None
+    if required_length is not None and required_length < 1:
+        raise ValueError("Choose a valid word length.")
+    try:
+        page_start = max(0, int(start))
+        page_limit = max(1, min(MAX_PAGE, int(limit)))
+    except (TypeError, ValueError):
+        raise ValueError("Choose a valid word-list page.") from None
 
     if progress_callback:
         progress_callback("Matching the request against dictionary words", 0, len(words))
@@ -1546,6 +1579,8 @@ def _creative_words_from_prompt(prompt, output_language, use_fallback=True, limi
         if progress_callback and index % 10000 == 0:
             progress_callback("Matching the request against dictionary words", index, len(words))
         normalized_word = unicodedata.normalize("NFC", word).casefold()
+        if required_length is not None and sum(1 for char in word if "\u1200" <= char <= "\u137F") != required_length:
+            continue
         word_glosses = tuple(unicodedata.normalize("NFC", gloss).casefold()
                              for gloss in glosses.get(word, ()))
         if output_language == "both" and not word_glosses:
@@ -1573,11 +1608,11 @@ def _creative_words_from_prompt(prompt, output_language, use_fallback=True, limi
 
     ranked.sort(key=lambda row: (-row[0], -row[1], -row[2], len(row[3]), row[3]))
     total_matches = len(ranked)
-    raw_words = [row[3] for row in ranked[:max(1, min(MAX_CREATIVE_FILTER_WORDS, int(limit)))]]
+    raw_words = [row[3] for row in ranked[page_start:page_start + page_limit]]
     if raw_words:
         return raw_words, topics, total_matches
     if not use_fallback:
-        return [], topics, 0
+        return [], topics, total_matches
 
     # The starter lexicon keeps common requests usable even when source files have
     # headwords but no bilingual glosses for the requested concept.
@@ -1603,6 +1638,41 @@ def _creative_words_from_prompt(prompt, output_language, use_fallback=True, limi
     available = set(words)
     raw_words = list(dict.fromkeys(word for word in fallback if word in available))[:30]
     return raw_words, topics, len(raw_words)
+
+
+def _rank_filtered_words_for_writing(prompt, words, sense_filter="", limit=MAX_CREATIVE_FILTER_WORDS):
+    """Choose a bounded, prompt-relevant context from the complete filtered dictionary set."""
+    words = list(dict.fromkeys(words))
+    if len(words) <= limit:
+        return words
+    topics = _detect_creative_topics(prompt) or _detect_creative_topics(sense_filter)
+    aliases_by_topic = {topic: _CREATIVE_TOPIC_ALIASES[topic] for topic in topics}
+    query_terms = []
+    if not aliases_by_topic:
+        query_terms = [token.casefold() for token in re.findall(
+            r"[A-Za-z][A-Za-z'-]*|[\u1200-\u137F]+", prompt
+        ) if token.casefold() not in _CREATIVE_PROMPT_STOPWORDS and len(token) > 1]
+    glosses = _load_sense_gloss_cache()
+    ranked = []
+    for index, word in enumerate(words):
+        normalized_word = unicodedata.normalize("NFC", word).casefold()
+        word_glosses = tuple(unicodedata.normalize("NFC", gloss).casefold()
+                             for gloss in glosses.get(word, ()))
+        score = 0
+        for topic, aliases in aliases_by_topic.items():
+            aliases_all = (*aliases["english"], *aliases["amharic"], topic)
+            score += sum(12 for alias in aliases_all
+                         if _creative_alias_matches_normalized(normalized_word, alias))
+            score += sum(7 for alias in aliases_all
+                         if any(_creative_alias_matches_normalized(gloss, alias) for gloss in word_glosses))
+        if query_terms:
+            score += 10 * sum(1 for term in query_terms
+                              if _creative_alias_matches_normalized(normalized_word, term))
+            score += 6 * sum(1 for term in query_terms
+                             if any(_creative_alias_matches_normalized(gloss, term) for gloss in word_glosses))
+        ranked.append((-score, index, word))
+    ranked.sort()
+    return [word for _score, _index, word in ranked[:limit]]
 
 
 def _creative_dictionary_search_intent(prompt):
@@ -1673,7 +1743,15 @@ def _run_creative_search_job(job_id, data):
         output_language = str(data.get("language", "amharic")).strip().lower()
         content_type = str(data.get("content_type", "poem")).strip().lower()
         is_word_list = content_type == "words"
-        if not (is_word_list or _creative_dictionary_search_intent(prompt)):
+        scope = str(data.get("scope", "automatic")).strip().lower()
+        if is_word_list:
+            output_language = "amharic"
+        prompt_dictionary_lookup = (
+            content_type == "chat"
+            and _creative_dictionary_search_intent(prompt)
+            and scope == "automatic"
+        )
+        if not (is_word_list or prompt_dictionary_lookup):
             stage("Preparing dictionary words for your writing")
             with app.app_context():
                 write_response = _creative_write_sync(data, progress_callback=stage)
@@ -1692,11 +1770,15 @@ def _run_creative_search_job(job_id, data):
                     job.update(status="complete", stage="Writing complete", result=result,
                                done=0, total=0, updated_at=time.time())
             return
-        result_limit = MAX_CREATIVE_FILTER_WORDS if is_word_list else 50
+        selected_sense = str(data.get("sense_filter", "")).strip()
+        result_start = max(0, int(data.get("start", 0))) if is_word_list else 0
+        result_limit = max(1, min(MAX_PAGE, int(data.get("limit", 100)))) if is_word_list else 50
+        search_prompt = prompt or selected_sense
         stage("Searching imported dictionary words and meanings")
         raw_words, detected_topics, total_matches = _creative_words_from_prompt(
-            prompt, output_language, use_fallback=False, limit=result_limit,
-            progress_callback=stage
+            search_prompt, output_language, use_fallback=False, limit=result_limit,
+            progress_callback=stage, sense_filter=selected_sense,
+            word_length=data.get("word_length", ""), start=result_start
         )
         stage("Preparing dictionary meanings and source details")
         entries = _creative_dictionary_entries(
@@ -1705,21 +1787,38 @@ def _run_creative_search_job(job_id, data):
             allow_empty=True, max_entries=result_limit
         )
         if entries:
-            topic_text = ", ".join(detected_topics) if detected_topics else "your search"
-            response_text = (
-                f"Found {total_matches:,} matching Amharic dictionary words for {topic_text}. "
-                f"Showing {len(entries):,} entries below with imported meanings and source files."
-            )
+            result_topics = detected_topics or ([selected_sense] if selected_sense else [])
+            topic_text = ", ".join(result_topics) if result_topics else "your search"
+            if is_word_list:
+                response_text = (
+                    f"Words matching {topic_text}. Each tile shows its imported meaning where available; hover over a tile to see its dictionary source."
+                )
+            else:
+                response_text = (
+                    f"Found {total_matches:,} matching Amharic dictionary words for {topic_text}. "
+                    f"Showing {len(entries):,} entries below with imported meanings and source files."
+                )
         else:
-            topic_text = ", ".join(detected_topics) if detected_topics else "that request"
+            result_topics = detected_topics or ([selected_sense] if selected_sense else [])
+            topic_text = ", ".join(result_topics) if result_topics else "that request"
             response_text = (
                 f"I couldn't find matching Amharic dictionary entries for {topic_text}. "
                 "Try another emotion or topic, or import a dictionary with English meanings."
             )
         result = {
             "text": response_text, "entries": entries, "words_used": total_matches,
-            "detected_senses": detected_topics, "mode": "dictionary-search", "model": None
+            "detected_senses": result_topics if is_word_list else detected_topics,
+            "mode": "dictionary-search", "model": None
         }
+        if is_word_list:
+            result.update({
+                "start": result_start,
+                "limit": result_limit,
+                "has_more": result_start + len(entries) < total_matches,
+                "has_previous": result_start > 0,
+                "sense_filter": selected_sense,
+                "word_length": str(data.get("word_length", "")),
+            })
         with _CREATIVE_SEARCH_JOBS_LOCK:
             job = _CREATIVE_SEARCH_JOBS.get(job_id)
             if job is not None:
@@ -1738,7 +1837,12 @@ def _start_creative_search_job(data):
     signature = _creative_search_signature(data)
     prompt = str(data.get("prompt", "")).strip()
     content_type = str(data.get("content_type", "poem")).strip().lower()
-    is_dictionary_search = content_type == "words" or _creative_dictionary_search_intent(prompt)
+    scope = str(data.get("scope", "automatic")).strip().lower()
+    is_dictionary_search = content_type == "words" or (
+        content_type == "chat"
+        and _creative_dictionary_search_intent(prompt)
+        and scope == "automatic"
+    )
     initial_stage = "Preparing dictionary search" if is_dictionary_search else "Preparing your writing"
     with _CREATIVE_SEARCH_JOBS_LOCK:
         for old_id, old_job in list(_CREATIVE_SEARCH_JOBS.items()):
@@ -1911,6 +2015,7 @@ def _creative_write_sync(data, progress_callback=None):
             raise ValueError("Choose Amharic, English, or bilingual writing.")
         scope = str(data.get("scope", "selected")).strip().lower()
         detected_topics = []
+        filtered_word_count = None
         if scope == "automatic":
             if progress_callback:
                 progress_callback("Searching project dictionaries for relevant words")
@@ -1931,7 +2036,7 @@ def _creative_write_sync(data, progress_callback=None):
             matched = meaningful_records(data, symbols, lo, hi)
             _, _, source_info, word_sources = _load_word_cache()
             info_by_id = {source["id"]: source for source in source_info}
-            source_language = "amharic" if output_language == "both" else output_language
+            source_language = "amharic"
             raw_words = []
             for row in matched:
                 source_ids = word_sources.get(row["word"], ())
@@ -1943,9 +2048,17 @@ def _creative_write_sync(data, progress_callback=None):
             raw_words = list(dict.fromkeys(raw_words))
             if not raw_words:
                 raise ValueError(f"The current filters have no {source_language.title()} dictionary words. Set Source type to Dictionary sourced or import a matching dictionary.")
-            if len(raw_words) > MAX_CREATIVE_FILTER_WORDS:
-                raise ValueError(f"The current filters return {len(raw_words):,} dictionary words, above the {MAX_CREATIVE_FILTER_WORDS:,}-word writing limit. Narrow by sense, length, source, starting/ending symbol, or search word.")
-            entries = _creative_dictionary_entries(raw_words, output_language)
+            filtered_word_count = len(raw_words)
+            filter_sense = _filter_values(data).get("sense", "")
+            if filtered_word_count > MAX_CREATIVE_FILTER_WORDS:
+                raw_words = _rank_filtered_words_for_writing(
+                    prompt, raw_words, sense_filter=filter_sense
+                )
+            detected_topics = _detect_creative_topics(prompt) or _detect_creative_topics(filter_sense)
+            entries = _creative_dictionary_entries(
+                raw_words, output_language, dictionary_language="amharic",
+                skip_missing_gloss=output_language == "both"
+            )
         elif scope == "selected":
             raw_words = data.get("words")
             if not isinstance(raw_words, list) or not 1 <= len(raw_words) <= 30:
@@ -1968,7 +2081,8 @@ def _creative_write_sync(data, progress_callback=None):
                 if scope == "selected" else
                 "These are relevant Amharic dictionary words found automatically from the topic in the user's prompt. Use fitting words naturally and preserve their exact spelling; the list is a vocabulary pool, not a checklist. "
                 if scope == "automatic" else
-                "These records are the full dictionary word set matching the user's filters. Treat the complete set as a vocabulary pool, "
+                "These are dictionary records retrieved from the complete set matching the user's filters. "
+                "Use the supplied relevant records as a vocabulary pool, "
                 "and weave fitting words into the piece naturally instead of listing definitions. Do not force awkward words into the writing. "
             )
             form_instructions = {
@@ -1998,7 +2112,7 @@ def _creative_write_sync(data, progress_callback=None):
         if progress_callback:
             progress_callback(f"Writing your {content_labels[content_type]} with Gemini", 0, 0)
         text, model = _gemini_write_creative(writer_prompt, history)
-        return jsonify(text=text, entries=entries[:20], words_used=len(entries),
+        return jsonify(text=text, entries=entries[:20], words_used=len(entries), filtered_words=filtered_word_count,
                        detected_senses=detected_topics, model=model)
     except Exception as exc:
         return jsonify(error=str(exc)), 400
@@ -2011,9 +2125,9 @@ def creative_write():
         if not isinstance(data, dict):
             raise ValueError("The writing request must be a JSON object.")
         prompt = str(data.get("prompt", "")).strip()
-        if not prompt or len(prompt) > 2000:
-            raise ValueError("Enter a writing request of 1 to 2,000 characters.")
         content_type = str(data.get("content_type", "poem")).strip().lower()
+        if (not prompt and not (content_type == "words" and str(data.get("sense_filter", "")).strip())) or len(prompt) > 2000:
+            raise ValueError("Enter a search topic or choose a sense for the word list.")
         if content_type not in {
             "poem", "song", "story", "quote", "speech", "love-letter",
             "motivation", "report", "words", "chat"

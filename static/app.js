@@ -120,7 +120,6 @@ $("gnext").onclick=()=>{$("gstart").value=Number($("gstart").value)+Number($("gl
 function meaningfulFilterPayload(){return {search:$("msearch").value,word_length:$("mlength").value,first_symbol:$("mfirst").value,last_symbol:$("mlast").value,sense:$("msense").value,source:$("msource").value,word_kind:$("mkind").value};}
 function meaningfulQueryKey(){return JSON.stringify({...payload(),...meaningfulFilterPayload()});}
 const selectedCreativeWordSet=new Set();
-const MAX_CREATIVE_WORDS=30;
 function showMeaningfulGrid(records){
   const grid=document.createElement("div");
   grid.className="combination-grid";
@@ -140,20 +139,14 @@ function showMeaningfulGrid(records){
     tile.title=item.verification+": "+item.source_names.join(", ");
     tile.addEventListener("click",()=>{
       const selected=tile.getAttribute("aria-pressed")==="true";
-      if(!selected&&selectedCreativeWordSet.size>=MAX_CREATIVE_WORDS){
-        $("creativeStatus").textContent=`Select up to ${MAX_CREATIVE_WORDS} dictionary words per request.`;
-        return;
-      }
       if(selected)selectedCreativeWordSet.delete(item.word);else selectedCreativeWordSet.add(item.word);
       tile.setAttribute("aria-pressed",String(!selected));
       tile.classList.toggle("selected",!selected);
-      updateCreativeSelection();
     });
     listItem.appendChild(tile);
     grid.appendChild(listItem);
   });
   $("meaningful").replaceChildren(grid);
-  updateCreativeSelection();
 }
 async function fetchMeaningfulResults(data){
   const started=await post("/api/meaningful-search-jobs",data);
@@ -228,15 +221,6 @@ $("mlimit").onchange=()=>{$("mstart").value=1;loadMeaningful();};
 $("mprev").onclick=()=>{$("mstart").value=Math.max(1,Number($("mstart").value)-Number($("mlimit").value));loadMeaningful();};
 $("mnext").onclick=()=>{$("mstart").value=Number($("mstart").value)+Number($("mlimit").value);loadMeaningful();};
 
-function selectedCreativeWords(){
-  return [...selectedCreativeWordSet];
-}
-function updateCreativeSelection(){
-  const label=$("creativeSelection");
-  if(!label)return;
-  const count=selectedCreativeWords().length;
-  label.textContent=count+" dictionary word"+(count===1?"":"s")+` selected. Choose words from one language per request (up to ${MAX_CREATIVE_WORDS}).`;
-}
 const CREATIVE_HISTORY_KEY="amareCreativeHistory";
 let creativeMessages=[];
 try{
@@ -246,6 +230,7 @@ try{
 function saveCreativeMessages(){
   try{localStorage.setItem(CREATIVE_HISTORY_KEY,JSON.stringify(creativeMessages.slice(-30)));}catch{}
 }
+let creativeWordPageLoadingId=null;
 function renderCreativeMessages(){
   const transcript=$("creativeTranscript"),fragment=document.createDocumentFragment();
   if(!transcript)return;
@@ -261,109 +246,173 @@ function renderCreativeMessages(){
       card.appendChild(topics);
     }
     if(message.role==="assistant"&&Array.isArray(message.entries)&&message.entries.length){
-      const title=document.createElement("strong"),wordCount=Number(message.words_used)||message.entries.length;
-      title.textContent=wordCount>message.entries.length
-        ? `Dictionary word sources (showing ${message.entries.length} of ${wordCount.toLocaleString()})`
-        : "Dictionary words and sources";
-      const list=document.createElement("ul");
-      message.entries.forEach(entry=>{
-        const item=document.createElement("li");
-        const gloss=entry.meaning&&entry.meaning!=="No imported gloss"?" — "+entry.meaning:"";
-        const sources=entry.sources&&entry.sources.length?" · "+entry.sources.join(", "):"";
-        item.textContent=entry.word+gloss+sources;list.appendChild(item);
-      });
-      card.append(title,list);
+      if(message.word_list_query){
+        const wordCount=Number(message.words_used)||message.entries.length;
+        const grid=document.createElement("div");grid.className="combination-grid word-list-grid";grid.setAttribute("role","list");
+        message.entries.forEach(entry=>{
+          const tile=document.createElement("div");tile.className="combination-tile word-list-tile";tile.setAttribute("role","listitem");
+          const word=document.createElement("strong");word.textContent=entry.word;tile.appendChild(word);
+          if(entry.meaning&&entry.meaning!=="No imported gloss"){
+            const meaning=document.createElement("small");meaning.textContent=entry.meaning;tile.appendChild(meaning);
+          }
+          const sourceText=entry.sources&&entry.sources.length?"\nSource: "+entry.sources.join(", "):"";
+          tile.title=(entry.meaning&&entry.meaning!=="No imported gloss"?entry.meaning:"")+sourceText;
+          grid.appendChild(tile);
+        });
+        card.appendChild(grid);
+        const start=Number(message.start)||0,end=start+message.entries.length;
+        const pageInfo=document.createElement("p");pageInfo.className="word-list-page-info";
+        pageInfo.textContent=`Showing ${wordCount?`${(start+1).toLocaleString()}–${end.toLocaleString()} of `:""}${wordCount.toLocaleString()} matching dictionary words.`;
+        card.appendChild(pageInfo);
+        const nav=document.createElement("div");nav.className="word-list-pager";
+        const previous=document.createElement("button");previous.type="button";previous.textContent="Previous";
+        previous.dataset.wordPage=message.id;previous.dataset.wordStart=String(Math.max(0,start-(Number(message.limit)||100)));
+        previous.disabled=start<=0||creativeWordPageLoadingId===message.id;
+        const next=document.createElement("button");next.type="button";next.textContent="Next";
+        next.dataset.wordPage=message.id;next.dataset.wordStart=String(start+(Number(message.limit)||100));
+        next.disabled=!message.has_more||creativeWordPageLoadingId===message.id;
+        nav.append(previous,next);card.appendChild(nav);
+      }else{
+        const title=document.createElement("strong"),wordCount=Number(message.words_used)||message.entries.length;
+        title.textContent=wordCount>message.entries.length
+          ? `Dictionary word sources (showing ${message.entries.length} of ${wordCount.toLocaleString()})`
+          : "Dictionary words and sources";
+        const list=document.createElement("ul");
+        message.entries.forEach(entry=>{
+          const item=document.createElement("li");
+          const gloss=entry.meaning&&entry.meaning!=="No imported gloss"?" — "+entry.meaning:"";
+          const sources=entry.sources&&entry.sources.length?" · "+entry.sources.join(", "):"";
+          item.textContent=entry.word+gloss+sources;list.appendChild(item);
+        });
+        card.append(title,list);
+      }
     }
     fragment.appendChild(card);
   });
   transcript.replaceChildren(fragment);transcript.scrollTop=transcript.scrollHeight;
 }
-$("creativeSelectPage").onclick=()=>{
-  let added=0;
-  document.querySelectorAll(".meaningful-tile").forEach(tile=>{
-    if(tile.title.startsWith("Dictionary source")&&tile.getAttribute("aria-pressed")!=="true"&&selectedCreativeWordSet.size<MAX_CREATIVE_WORDS){
-      selectedCreativeWordSet.add(tile.textContent.trim());added++;
-      tile.setAttribute("aria-pressed","true");tile.classList.add("selected");
+async function completeCreativeJob(data){
+  let result=await post("/api/creative/write",data);
+  if(result.job_id){
+    const jobUrl="/api/creative/search-jobs/"+encodeURIComponent(result.job_id);
+    while(true){
+      await new Promise(resolve=>setTimeout(resolve,1500));
+      const job=await requestJson(jobUrl);
+      if(job.status==="complete"){result=job.result;break;}
+      if(job.status==="failed")throw Error(job.error||"Dictionary word search failed.");
+      const progress=job.total?` (${Number(job.done||0).toLocaleString()} of ${Number(job.total).toLocaleString()} words)`:"";
+      $("creativeStatus").textContent=(job.stage||"Searching imported dictionary words and meanings")+progress+"…";
     }
-  });
-  updateCreativeSelection();
-  $("creativeStatus").textContent=added?`${added} dictionary word${added===1?"":"s"} added from this page.`:`No more words added. Select at most ${MAX_CREATIVE_WORDS} total.`;
-};
-$("creativeClearSelection").onclick=()=>{
-  selectedCreativeWordSet.clear();
-  document.querySelectorAll(".meaningful-tile").forEach(tile=>{tile.setAttribute("aria-pressed","false");tile.classList.remove("selected");});
-  updateCreativeSelection();$("creativeStatus").textContent="Selected dictionary words cleared.";
-};
+  }
+  return result;
+}
+async function loadCreativeWordPage(messageId,start){
+  const message=creativeMessages.find(item=>item.id===messageId),query=message&&message.word_list_query;
+  if(!query||creativeWordPageLoadingId)return;
+  creativeWordPageLoadingId=messageId;renderCreativeMessages();
+  $("creativeSend").disabled=true;
+  $("creativeStatus").textContent="Loading the next dictionary word page…";
+  try{
+    const result=await completeCreativeJob({
+      prompt:query.prompt,scope:"automatic",language:query.language,content_type:"words",
+      sense_filter:query.sense_filter,word_length:query.word_length,start,
+      limit:query.limit,history:[]
+    });
+    message.entries=Array.isArray(result.entries)?result.entries:[];
+    message.text=result.text||"Dictionary search complete.";
+    message.start=Number(result.start)||0;message.limit=Number(result.limit)||query.limit;
+    message.has_more=Boolean(result.has_more);message.words_used=Number(result.words_used)||0;
+    message.detected_senses=result.detected_senses||[];
+    saveCreativeMessages();
+    const first=message.words_used?message.start+1:0,last=message.start+message.entries.length;
+    $("creativeStatus").textContent=message.words_used
+      ? `Showing ${first.toLocaleString()}–${last.toLocaleString()} of ${message.words_used.toLocaleString()} matching dictionary words.`
+      : "No matching dictionary words were found for these filters.";
+  }catch(error){$("creativeStatus").textContent=error.message;}
+  finally{creativeWordPageLoadingId=null;$("creativeSend").disabled=false;renderCreativeMessages();}
+}
+$("creativeTranscript").addEventListener("click",event=>{
+  const button=event.target.closest("button[data-word-page]");
+  if(button)loadCreativeWordPage(button.dataset.wordPage,Number(button.dataset.wordStart));
+});
 $("creativeClear").onclick=()=>{
   creativeMessages=[];saveCreativeMessages();renderCreativeMessages();
   $("creativeStatus").textContent="This browser’s chat history was cleared.";
 };
 function updateCreativeWordSourceButton(){
   const type=$("creativeType").value;
+  $("creativeWordFilters").hidden=type!=="words";
   const labels={poem:"Write my poem",words:"Find related dictionary words",song:"Write my song",story:"Write my story","love-letter":"Write my love letter",speech:"Write my speech",quote:"Write my quote",motivation:"Write my message",chat:"Send chat message",report:"Create word report"};
   $("creativeSend").textContent=labels[type]||"Create writing";
 }
+for(const option of [...$("msense").options].slice(1))$("creativeSense").add(new Option(option.textContent,option.value));
+for(let length=1;length<=40;length++)$("creativeWordLength").add(new Option(`${length} Ethiopic characters`,String(length)));
 function isDictionarySearchRequest(prompt){
   const text=prompt.normalize("NFC");
   return /\b(?:find|show|list|search|look\s+up|give(?:\s+me)?)\b.{0,60}\b(?:words?|vocabulary|terms?)\b|\b(?:words?|vocabulary|terms?)\b.{0,50}\b(?:about|for|related\s+to|on)\b/i.test(text)
     ||/(?:ቃላት|ቃል).{0,50}(?:ፈልግ|አሳየኝ|ዘርዝር|አግኝ)|(?:ፈልግ|አሳየኝ|ዘርዝር|አግኝ).{0,50}(?:ቃላት|ቃል)/u.test(text);
 }
-$("creativeWordSource").onchange=updateCreativeWordSourceButton;
 $("creativeType").onchange=updateCreativeWordSourceButton;
 updateCreativeWordSourceButton();
 $("creativeSend").onclick=async()=>{
-  const prompt=$("creativePrompt").value.trim(),button=$("creativeSend");
-  const dictionarySearch=isDictionarySearchRequest(prompt)||$("creativeType").value==="words";
-  const scope=dictionarySearch?"automatic":$("creativeWordSource").value;
-  if(!prompt){$("creativeStatus").textContent="Enter a writing request first.";return;}
+  const prompt=$("creativePrompt").value.trim(),button=$("creativeSend"),wordList=$("creativeType").value==="words";
+  const senseFilter=wordList?$("creativeSense").value:"";
+  const requestPrompt=prompt||(wordList?senseFilter:"");
+  const explicitDictionarySearch=isDictionarySearchRequest(prompt);
+  const dictionarySearch=wordList||(explicitDictionarySearch&&$("creativeType").value==="chat");
+  const scope=wordList?"automatic":"filtered";
+  const requestContentType=$("creativeType").value;
+  if(!requestPrompt){$("creativeStatus").textContent=wordList?"Enter a topic or choose an emotion / sense first.":"Enter a writing request first.";return;}
   let words=[];
-  if(scope==="selected"){
-    words=selectedCreativeWords();
-    if(!words.length){$("creativeStatus").textContent="Select one or more dictionary tiles first.";return;}
-  }else if(scope==="filtered"){
+  if(scope==="filtered"){
+    button.disabled=true;
+    try{
+      while(meaningfulLoading)await new Promise(resolve=>setTimeout(resolve,100));
+      if(!lastSuccessfulMeaningfulQuery||lastSuccessfulMeaningfulQuery!==meaningfulQueryKey())await loadMeaningful();
+    }finally{button.disabled=false;}
     if(!lastSuccessfulMeaningfulQuery||lastSuccessfulMeaningfulQuery!==meaningfulQueryKey()){
-      $("creativeStatus").textContent="Apply the current filters above and wait for the results before writing.";return;
+      $("creativeStatus").textContent=$("mstatus").textContent||"The current meaningful-word filter could not be applied.";return;
     }
     if(!meaningfulTotal){$("creativeStatus").textContent="The current filters have no matching words to write with.";return;}
   }
-  creativeMessages.push({role:"user",text:prompt});saveCreativeMessages();renderCreativeMessages();
+  const userText=prompt||(wordList?`Words for ${senseFilter}`:requestPrompt);
+  creativeMessages.push({role:"user",text:userText});saveCreativeMessages();renderCreativeMessages();
   button.disabled=true;
-  $("creativeStatus").textContent=dictionarySearch
-    ?"Filtering the dictionaries for words related to your topic…"
-    :scope==="automatic"?"Finding the topic in your prompt and writing…"
-    :scope==="filtered"?"Gathering all matching dictionary words and writing…":"Checking selected dictionary words and writing…";
+  $("creativeStatus").textContent=scope==="filtered"
+    ?"Gathering the current filtered meaningful dictionary words…"
+    :dictionarySearch?"Searching the project dictionaries for matching words…"
+    :scope==="automatic"?"Finding the topic in your prompt and writing…":"Checking selected dictionary words and writing…";
   try{
-    let result=await post("/api/creative/write",{
-      ...payload(),...meaningfulFilterPayload(),prompt,words,scope,
-      language:$("creativeLanguage").value,content_type:$("creativeType").value,
-      history:creativeMessages.slice(0,-1).slice(-8)
-    });
-    if(result.job_id){
-      const jobUrl="/api/creative/search-jobs/"+encodeURIComponent(result.job_id);
-      while(true){
-        await new Promise(resolve=>setTimeout(resolve,1500));
-        const job=await requestJson(jobUrl);
-        if(job.status==="complete"){result=job.result;break;}
-        if(job.status==="failed")throw Error(job.error||"Dictionary word search failed.");
-        const progress=job.total?` (${Number(job.done||0).toLocaleString()} of ${Number(job.total).toLocaleString()} words)`:"";
-        $("creativeStatus").textContent=(job.stage||"Searching imported dictionary words and meanings")+progress+"…";
-      }
-    }
-    const usedCount=Number.isFinite(result.words_used)?result.words_used:result.entries.length;
-    creativeMessages.push({role:"assistant",text:result.text,entries:result.entries,words_used:usedCount,detected_senses:result.detected_senses||[],mode:result.mode||"creative-writing"});
+    const history=creativeMessages.slice(0,-1).slice(-8);
+    const query={prompt:requestPrompt,sense_filter:senseFilter,word_length:wordList?$("creativeWordLength").value:"",limit:wordList?Number($("creativeWordLimit").value):100,language:$("creativeLanguage").value};
+    const requestData={
+      ...payload(),...meaningfulFilterPayload(),prompt:requestPrompt,words,scope,
+      language:$("creativeLanguage").value,content_type:requestContentType,history
+    };
+    if(wordList)Object.assign(requestData,{sense_filter:query.sense_filter,word_length:query.word_length,start:0,limit:query.limit});
+    const result=await completeCreativeJob(requestData);
+    const usedCount=Number.isFinite(result.words_used)?result.words_used:(result.entries||[]).length;
+    const assistantMessage={id:"word-list-"+Date.now()+"-"+Math.random().toString(36).slice(2),role:"assistant",text:result.text,entries:result.entries||[],words_used:usedCount,detected_senses:result.detected_senses||[],mode:result.mode||"creative-writing"};
+    if(wordList)Object.assign(assistantMessage,{word_list_query:query,start:Number(result.start)||0,limit:Number(result.limit)||query.limit,has_more:Boolean(result.has_more)});
+    creativeMessages.push(assistantMessage);
     saveCreativeMessages();renderCreativeMessages();$("creativePrompt").value="";
     if(result.mode==="dictionary-search"){
-      $("creativeStatus").textContent=usedCount
-        ?"Found "+usedCount.toLocaleString()+" matching dictionary words. Meanings and sources are shown in the chat."
-        :"No matching dictionary words were found. Try a related term or another sense.";
+      if(usedCount){
+        $("creativeStatus").textContent=wordList
+          ?`Showing ${(Number(result.start||0)+1).toLocaleString()}–${(Number(result.start||0)+(result.entries||[]).length).toLocaleString()} of ${usedCount.toLocaleString()} matching dictionary words.`
+          :"Found "+usedCount.toLocaleString()+" matching dictionary words. Meanings and sources are shown in the chat.";
+      }else $("creativeStatus").textContent="No matching dictionary words were found. Try another sense or word length.";
     }else{
       const sourceLabel=scope==="automatic"?"prompt topic":scope==="filtered"?"current filter":"selection";
-      $("creativeStatus").textContent="Created from "+usedCount.toLocaleString()+" project dictionary words using the "+sourceLabel+".";
+      const filteredCount=Number(result.filtered_words)||0;
+      $("creativeStatus").textContent=scope==="filtered"&&filteredCount>usedCount
+        ?`Created using ${usedCount.toLocaleString()} relevant words from all ${filteredCount.toLocaleString()} matching filtered dictionary words.`
+        :"Created from "+usedCount.toLocaleString()+" project dictionary words using the "+sourceLabel+".";
     }
   }catch(error){$("creativeStatus").textContent=error.message;}
   finally{button.disabled=false;}
 };
-renderCreativeMessages();updateCreativeSelection();
+renderCreativeMessages();
 $("creativePrompt").addEventListener("keydown",event=>{
   if(event.key==="Enter"&&(event.ctrlKey||event.metaKey)){event.preventDefault();$("creativeSend").click();}
 });

@@ -108,16 +108,18 @@
 
   <section class="panel">
     <h2>4 · Amharic AI poetry and creative writing</h2>
-    <p class="hint">Write a request in Amharic or English, such as “ስለ ፍቅር ግጥም ጻፍ” or “Write a sad poem.” The app detects the topic and finds related Amharic words in your dictionaries. Choose <b>Word list</b> and enter a sense such as “sadness” or “ሀዘን” to show only matching dictionary words, meanings and sources without using Gemini. You can also ask “Find sadness words” from another writing type. For a poem or other creative work, Gemini uses the matching words. You do not need to run the filter or select tiles first. Chat history is saved in this browser.</p>
+    <p class="hint">Write a request in Amharic or English, such as “ስለ ፍቅር ግጥም ጻፍ” or “Write a sad poem.” For dictionary results, choose <b>Word list</b>, select an emotion or sense, and optionally choose a word length and page size. Matching Amharic dictionary words appear as tiles with imported meanings and sources; use Previous and Next to browse every match. This local dictionary search does not use Gemini. For a poem or other creative work, Gemini uses related dictionary words. Chat history is saved in this browser.</p>
     <div class="fields">
       <label>Writing language<select id="creativeLanguage"><option value="amharic">Amharic</option><option value="english">English</option><option value="both">Bilingual (Amharic + English)</option></select></label>
       <label>Writing type<select id="creativeType"><option value="poem">Poem</option><option value="words">Word list</option><option value="song">Song</option><option value="story">Story</option><option value="love-letter">Love letter</option><option value="speech">Speech</option><option value="quote">Quote</option><option value="motivation">Motivational message</option><option value="chat">Chat / dictionary answer</option><option value="report">Word report</option></select></label>
-      <label>Words to use<select id="creativeWordSource"><option value="automatic" selected>Find words from my prompt</option><option value="filtered">All matching dictionary words</option><option value="selected">Selected words only</option></select></label>
-      <button id="creativeSelectPage" type="button">Select dictionary words on this page</button>
-      <button id="creativeClearSelection" type="button">Clear selected words</button>
       <button id="creativeClear" type="button">Clear chat</button>
     </div>
-    <p id="creativeSelection" class="hint" role="status">Automatic topic search is selected. Choose specific tiles only if you want to override it.</p>
+    <div id="creativeWordFilters" class="fields filter-fields" hidden>
+      <label>Emotion / sense<select id="creativeSense"><option value="">Any sense</option></select></label>
+      <label>Word length<select id="creativeWordLength"><option value="">Any length</option></select></label>
+      <label>Words per page<select id="creativeWordLimit"><option>50</option><option selected>100</option><option>250</option><option>500</option></select></label>
+    </div>
+    <p id="creativeSelection" class="hint" role="status">All writing and chat requests use the matching filtered dictionary words. No tile selection is needed.</p>
     <div id="creativeTranscript" class="creative-transcript" aria-live="polite"></div>
     <label for="creativePrompt">Message</label>
     <textarea id="creativePrompt" rows="3" maxlength="2000" placeholder="ለምሳሌ፦ ስለ ፍቅር ውብ ግጥም ጻፍ።  /  Write a beautiful poem about love."></textarea>
@@ -139,6 +141,6 @@
 
   <footer>Order matters: መቸ and ቸመ are different. No supplied symbol can be reused within one result. Dictionary-backed and corpus-only forms remain separately labeled.</footer>
 </main>
-<script src="/static/app.js?v=20261129-filtered-writing"></script>
+<script src="/static/app.js?v=20261130-filtered-chat"></script>
 </body>
 </html>
