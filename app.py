@@ -347,7 +347,7 @@ def _read_sense_glosses(path):
     return []
 
 
-def _load_sense_gloss_cache():
+def _load_sense_gloss_cache(progress_callback=None):
     global _SENSE_CACHE_SIGNATURE, _SENSE_GLOSSES
     files = _source_files()
     signature = []
@@ -359,14 +359,17 @@ def _load_sense_gloss_cache():
             signature.append((path, -1, -1))
     signature = tuple(signature)
     if _SENSE_CACHE_SIGNATURE is not None and signature == _SENSE_CACHE_SIGNATURE:
+        if progress_callback:
+            progress_callback("Using cached dictionary meanings")
         return _SENSE_GLOSSES
 
     glosses = {}
-    for path, source_id, label, category, removable in files:
-        if category != "dictionary" or source_id.startswith("builtin:"):
-            continue
-        if _source_language(source_id) != "amharic":
-            continue
+    eligible_files = [(path, source_id) for path, source_id, _label, category, _removable in files
+                      if category == "dictionary" and not source_id.startswith("builtin:")
+                      and _source_language(source_id) == "amharic"]
+    for index, (path, source_id) in enumerate(eligible_files, 1):
+        if progress_callback:
+            progress_callback(f"Loading dictionary meanings ({index}/{len(eligible_files)} source files)")
         for word, gloss in _read_sense_glosses(path):
             word = unicodedata.normalize("NFC", word)
             gloss = unicodedata.normalize("NFC", gloss).casefold()
@@ -916,6 +919,8 @@ _MEANINGFUL_SEARCH_QUEUED_TTL = 120
 _MEANINGFUL_SEARCH_IDLE_TTL = 15 * 60
 _CREATIVE_SEARCH_JOBS = {}
 _CREATIVE_SEARCH_JOBS_LOCK = threading.RLock()
+_CREATIVE_SEARCH_QUEUED_TTL = 120
+_CREATIVE_SEARCH_IDLE_TTL = 15 * 60
 
 
 def _save_export_job(job):
@@ -1523,7 +1528,7 @@ def _creative_words_from_prompt(prompt, output_language, use_fallback=True, limi
             words.append(word)
         if progress_callback and index % 50000 == 0:
             progress_callback("Collecting imported Amharic dictionary words", index, len(all_words))
-    glosses = _load_sense_gloss_cache()
+    glosses = _load_sense_gloss_cache(progress_callback=progress_callback)
     topics = _detect_creative_topics(prompt)
 
     if topics:
@@ -1623,6 +1628,33 @@ def _creative_search_job_view(job):
     return result
 
 
+def _creative_search_signature(data):
+    canonical = dict(data)
+    prompt = str(canonical.get("prompt", "")).strip()
+    history = _normalize_creative_history(canonical.get("history", []))
+    while history and history[-1]["role"] == "user" and history[-1]["text"] == prompt:
+        history.pop()
+    canonical["history"] = history
+    encoded = json.dumps(canonical, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def _expire_stale_creative_search(job, now):
+    status = job.get("status")
+    if status not in ("queued", "running"):
+        return False
+    ttl = _CREATIVE_SEARCH_QUEUED_TTL if status == "queued" else _CREATIVE_SEARCH_IDLE_TTL
+    if now - job.get("updated_at", now) <= ttl:
+        return False
+    job.update(
+        status="failed",
+        stage="Request stopped responding",
+        error="This request stopped making progress and was released. Please retry it.",
+        updated_at=now,
+    )
+    return True
+
+
 def _run_creative_search_job(job_id, data):
     def stage(value, done=None, total=None):
         with _CREATIVE_SEARCH_JOBS_LOCK:
@@ -1633,12 +1665,33 @@ def _run_creative_search_job(job_id, data):
                     job["done"] = done
                 if total is not None:
                     job["total"] = total
+                if done is None and total is None:
+                    job["done"], job["total"] = 0, 0
 
     try:
         prompt = str(data.get("prompt", "")).strip()
         output_language = str(data.get("language", "amharic")).strip().lower()
         content_type = str(data.get("content_type", "poem")).strip().lower()
         is_word_list = content_type == "words"
+        if not (is_word_list or _creative_dictionary_search_intent(prompt)):
+            stage("Preparing dictionary words for your writing")
+            with app.app_context():
+                write_response = _creative_write_sync(data, progress_callback=stage)
+                if isinstance(write_response, tuple):
+                    response, status_code = write_response
+                else:
+                    response, status_code = write_response, 200
+                result = response.get_json(silent=True)
+                if status_code >= 400:
+                    raise ValueError((result or {}).get("error", "The writing request could not be completed."))
+            if not isinstance(result, dict) or not result.get("text"):
+                raise ValueError("The writing request returned an empty response. Please try again.")
+            with _CREATIVE_SEARCH_JOBS_LOCK:
+                job = _CREATIVE_SEARCH_JOBS.get(job_id)
+                if job is not None:
+                    job.update(status="complete", stage="Writing complete", result=result,
+                               done=0, total=0, updated_at=time.time())
+            return
         result_limit = MAX_CREATIVE_FILTER_WORDS if is_word_list else 50
         stage("Searching imported dictionary words and meanings")
         raw_words, detected_topics, total_matches = _creative_words_from_prompt(
@@ -1676,25 +1729,45 @@ def _run_creative_search_job(job_id, data):
         with _CREATIVE_SEARCH_JOBS_LOCK:
             job = _CREATIVE_SEARCH_JOBS.get(job_id)
             if job is not None:
-                job.update(status="failed", stage="Dictionary search stopped", error=str(exc),
+                job.update(status="failed", stage="Request stopped", error=str(exc),
                            updated_at=time.time())
 
 
 def _start_creative_search_job(data):
     now = time.time()
+    signature = _creative_search_signature(data)
+    prompt = str(data.get("prompt", "")).strip()
+    content_type = str(data.get("content_type", "poem")).strip().lower()
+    is_dictionary_search = content_type == "words" or _creative_dictionary_search_intent(prompt)
+    initial_stage = "Preparing dictionary search" if is_dictionary_search else "Preparing your writing"
     with _CREATIVE_SEARCH_JOBS_LOCK:
         for old_id, old_job in list(_CREATIVE_SEARCH_JOBS.items()):
+            _expire_stale_creative_search(old_job, now)
             if old_job.get("status") in ("complete", "failed") and now - old_job.get("updated_at", now) > 3600:
                 _CREATIVE_SEARCH_JOBS.pop(old_id, None)
-        if any(job.get("status") in ("queued", "running") for job in _CREATIVE_SEARCH_JOBS.values()):
-            return jsonify(error="A dictionary word search is already running. Wait for it to finish before starting another."), 429
+        active_job = next((job for job in _CREATIVE_SEARCH_JOBS.values()
+                           if job.get("status") in ("queued", "running")), None)
+        if active_job is not None:
+            if active_job.get("query_signature") == signature:
+                return jsonify(job_id=active_job["id"], status=active_job["status"], resumed=True), 202
+            return jsonify(error="Another dictionary or writing request is still running. Retry the same request to resume it, or wait for it to finish."), 429
         job_id = uuid.uuid4().hex
         _CREATIVE_SEARCH_JOBS[job_id] = {
-            "id": job_id, "status": "queued", "stage": "Preparing dictionary search",
-            "done": 0, "total": 0, "error": None, "result": None, "updated_at": now
+            "id": job_id, "status": "queued", "stage": initial_stage,
+            "done": 0, "total": 0, "error": None, "result": None,
+            "query_signature": signature, "updated_at": now
         }
-    threading.Thread(target=_run_creative_search_job, args=(job_id, dict(data)),
-                     daemon=True, name=f"creative-search-{job_id[:8]}").start()
+    try:
+        threading.Thread(target=_run_creative_search_job, args=(job_id, dict(data)),
+                         daemon=True, name=f"creative-search-{job_id[:8]}").start()
+    except Exception as exc:
+        with _CREATIVE_SEARCH_JOBS_LOCK:
+            job = _CREATIVE_SEARCH_JOBS.get(job_id)
+            if job is not None:
+                job.update(status="failed", stage="Request could not start",
+                           error="The dictionary or writing request could not be started. Please retry.",
+                           updated_at=time.time())
+        raise RuntimeError("The dictionary or writing request could not be started. Please retry.") from exc
     return jsonify(job_id=job_id, status="queued"), 202
 
 
@@ -1703,7 +1776,8 @@ def creative_search_job_status(job_id):
     with _CREATIVE_SEARCH_JOBS_LOCK:
         job = _CREATIVE_SEARCH_JOBS.get(job_id)
         if job is None:
-            return jsonify(error="The dictionary search job was not found. It may have expired or the app restarted."), 404
+            return jsonify(error="The writing or dictionary search job was not found. It may have expired or the app restarted."), 404
+        _expire_stale_creative_search(job, time.time())
         return jsonify(_creative_search_job_view(job))
 
 
@@ -1817,10 +1891,8 @@ def _gemini_write_creative(prompt, history):
                      ". Try again later; the selected dictionary words are unchanged.")
 
 
-@app.post("/api/creative/write")
-def creative_write():
+def _creative_write_sync(data, progress_callback=None):
     try:
-        data = request.get_json(force=True)
         prompt = str(data.get("prompt", "")).strip()
         if not prompt or len(prompt) > 2000:
             raise ValueError("Enter a writing request of 1 to 2,000 characters.")
@@ -1839,10 +1911,12 @@ def creative_write():
             raise ValueError("Choose Amharic, English, or bilingual writing.")
         scope = str(data.get("scope", "selected")).strip().lower()
         detected_topics = []
-        if content_type == "words" or _creative_dictionary_search_intent(prompt):
-            return _start_creative_search_job(data)
         if scope == "automatic":
-            raw_words, detected_topics, _total_matches = _creative_words_from_prompt(prompt, output_language)
+            if progress_callback:
+                progress_callback("Searching project dictionaries for relevant words")
+            raw_words, detected_topics, _total_matches = _creative_words_from_prompt(
+                prompt, output_language, progress_callback=progress_callback
+            )
             if not raw_words and content_type != "chat":
                 raise ValueError("I could not find related words in the imported Amharic dictionaries. Try a clearer topic such as love, sadness, hope, or import a bilingual dictionary with meanings.")
             entries = _creative_dictionary_entries(
@@ -1921,9 +1995,34 @@ def creative_write():
             f"Project dictionary records: {json.dumps(records, ensure_ascii=False, separators=(',', ':'))}\n"
             f"User request: {prompt}"
         )
+        if progress_callback:
+            progress_callback(f"Writing your {content_labels[content_type]} with Gemini", 0, 0)
         text, model = _gemini_write_creative(writer_prompt, history)
         return jsonify(text=text, entries=entries[:20], words_used=len(entries),
                        detected_senses=detected_topics, model=model)
+    except Exception as exc:
+        return jsonify(error=str(exc)), 400
+
+
+@app.post("/api/creative/write")
+def creative_write():
+    try:
+        data = request.get_json(force=True)
+        if not isinstance(data, dict):
+            raise ValueError("The writing request must be a JSON object.")
+        prompt = str(data.get("prompt", "")).strip()
+        if not prompt or len(prompt) > 2000:
+            raise ValueError("Enter a writing request of 1 to 2,000 characters.")
+        content_type = str(data.get("content_type", "poem")).strip().lower()
+        if content_type not in {
+            "poem", "song", "story", "quote", "speech", "love-letter",
+            "motivation", "report", "words", "chat"
+        }:
+            raise ValueError("Choose a supported writing type.")
+        output_language = str(data.get("language", "amharic")).strip().lower()
+        if output_language not in ("amharic", "english", "both"):
+            raise ValueError("Choose Amharic, English, or bilingual writing.")
+        return _start_creative_search_job(data)
     except Exception as exc:
         return jsonify(error=str(exc)), 400
 
