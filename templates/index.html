@@ -41,6 +41,20 @@
     </div>
     <p id="ginfo" class="hint"></p>
     <div id="generated" class="tablewrap"></div>
+    <div class="actions">
+      <button id="recognizeGenerated" class="primary" disabled>Recognize Amharic words on this page</button>
+      <button id="copyRecognized" disabled>Copy recognized words</button>
+      <button id="copyReview" disabled>Copy words to review</button>
+      <span id="recognitionStatus" class="hint" role="status"></span>
+    </div>
+    <p class="hint">Gemini checks only the combinations shown on this page, in batches of up to 100. Each new batch uses API quota. Accepted and uncertain results show as Amharic words only; AI recognition is best-effort and does not use your dictionary.</p>
+    <div id="recognizedResults" hidden>
+      <h3>AI-recognized Amharic words</h3>
+      <div id="recognizedWords" class="combination-grid"></div>
+      <h3>Possible words to review</h3>
+      <div id="recognitionReview" class="combination-grid"></div>
+      <p class="hint">Gemini checks only the generated combinations on the current page. It returns exact Amharic candidates without English meanings; results are best-effort, not dictionary-verified.</p>
+    </div>
     <div class="exportbar">
       <strong>Download generated combinations as a table</strong>
       <div class="fields">
@@ -141,6 +155,6 @@
 
   <footer>Order matters: መቸ and ቸመ are different. No supplied symbol can be reused within one result. Dictionary-backed and corpus-only forms remain separately labeled.</footer>
 </main>
-<script src="/static/app.js?v=20261130-word-list-only"></script>
+<script src="/static/app.js?v=20261201-ai-word-recognition"></script>
 </body>
 </html>

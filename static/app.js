@@ -1,6 +1,6 @@
 const $=id=>document.getElementById(id);
 const numericControl=(id,fallback)=>{const control=$(id);return control?(Number(control.value)||fallback):fallback;};
-let analyzed=false, generatedTotal=0, meaningfulTotal=0, lastSuccessfulMeaningfulQuery=null;
+let analyzed=false, generatedTotal=0, meaningfulTotal=0, lastSuccessfulMeaningfulQuery=null, generatedCurrentWords=[];
 const formats=[["docx","Word (.docx)"],["pdf","PDF"],["xlsx","Excel (.xlsx)"],["csv","CSV"],["txt","Text (.txt)"],["accdb","Access Database (.accdb)"]];
 document.querySelectorAll(".format").forEach(select=>formats.forEach(([value,label])=>{
   const option=document.createElement("option"); option.value=value; option.textContent=label; select.appendChild(option);
@@ -36,6 +36,12 @@ async function refreshAiStatus(){
 }
 function markConfigurationChanged(){
   analyzed=false;
+  generatedCurrentWords=[];
+  $("recognizeGenerated").disabled=true;
+  $("copyRecognized").disabled=true;
+  $("copyReview").disabled=true;
+  $("recognizedResults").hidden=true;
+  $("recognitionStatus").textContent="";
   $("status").textContent="Settings changed. Recalculate before viewing or exporting.";
 }
 ["alphabet","min","max"].forEach(id=>$(id).addEventListener("input",markConfigurationChanged));
@@ -93,12 +99,20 @@ function showGeneratedTable(records){
   $("generated").replaceChildren(grid);
 }
 async function loadGenerated(){
+  generatedCurrentWords=[];
+  $("recognizeGenerated").disabled=true;
+  $("copyRecognized").disabled=true;
+  $("copyReview").disabled=true;
+  $("recognizedResults").hidden=true;
+  $("recognitionStatus").textContent="";
   try{
     if(!analyzed)await runAnalysis();
     const start=Math.max(0,Number($("gstart").value)-1),limit=Number($("glimit").value);
     const query=$("gsearch").value.trim();
     const result=await post("/api/generated",{...payload(),start,limit,generated_length:$("glength").value,search_exact:query});
+    generatedCurrentWords=result.result_rows.map(item=>item.combination);
     generatedTotal=result.total;showGeneratedTable(result.result_rows);
+    $("recognizeGenerated").disabled=generatedCurrentWords.length===0;
     $("ginfo").textContent=query?(result.total?`Exact combination found at result ${result.result_rows[0].ordinal.toLocaleString()}.`:"No exact combination matches the supplied symbols and selected lengths."):`Showing ${(result.start+1).toLocaleString()}–${result.end.toLocaleString()} of ${result.total.toLocaleString()} generated combinations.`;
     $("gprev").disabled=start===0;$("gnext").disabled=!result.has_more;
   }catch(error){$("ginfo").textContent=error.message;}
@@ -116,6 +130,59 @@ $("gsearchButton").onclick=()=>{$("gstart").value=1;loadGenerated();};
 $("gsearch").addEventListener("keydown",event=>{if(event.key==="Enter"){$("gstart").value=1;loadGenerated();}});
 $("gprev").onclick=()=>{$("gstart").value=Math.max(1,Number($("gstart").value)-Number($("glimit").value));loadGenerated();};
 $("gnext").onclick=()=>{$("gstart").value=Number($("gstart").value)+Number($("glimit").value);loadGenerated();};
+
+function renderRecognitionGrid(container,words){
+  const grid=$(container);grid.replaceChildren();
+  words.forEach(word=>{
+    const tile=document.createElement("div");tile.className="combination-tile";tile.textContent=word;
+    grid.appendChild(tile);
+  });
+  grid.style.setProperty("--combination-columns",String(numericControl("gcolumns",10)));
+}
+async function recognizeGeneratedPage(){
+  if(!generatedCurrentWords.length){$("recognitionStatus").textContent="Show a generated-combinations page first.";return;}
+  const button=$("recognizeGenerated");button.disabled=true;$("copyRecognized").disabled=true;
+  $("recognizedResults").hidden=true;
+  $("recognitionStatus").textContent="Starting Amharic word recognition…";
+  try{
+    const started=await post("/api/creative/write",{
+      ...payload(),generated_length:$("glength").value,content_type:"recognize",language:"amharic",scope:"automatic",
+      prompt:"Recognize established Amharic words in the supplied generated combinations.",
+      candidates:generatedCurrentWords,history:[]
+    });
+    if(!started.job_id)throw Error("The Amharic recognition job could not be started.");
+    const jobUrl="/api/creative/search-jobs/"+encodeURIComponent(started.job_id);
+    let job;
+    while(true){
+      await new Promise(resolve=>setTimeout(resolve,1200));
+      job=await requestJson(jobUrl);
+      if(job.status==="complete")break;
+      if(job.status==="failed")throw Error(job.error||"Amharic word recognition failed.");
+      const progress=job.total?" ("+Number(job.done||0).toLocaleString()+" of "+Number(job.total).toLocaleString()+")":"";
+      $("recognitionStatus").textContent=(job.stage||"Checking Amharic words")+progress+"…";
+    }
+    const result=job.result||{},accepted=(result.entries||[]).map(entry=>entry.word).filter(Boolean);
+    const review=Array.isArray(result.review_words)?result.review_words:[];
+    renderRecognitionGrid("recognizedWords",accepted);
+    renderRecognitionGrid("recognitionReview",review);
+    $("recognizedResults").hidden=false;
+    $("copyRecognized").disabled=accepted.length===0;
+    $("copyReview").disabled=review.length===0;
+    $("recognitionStatus").textContent="Gemini recognized "+accepted.length.toLocaleString()+" of "+generatedCurrentWords.length.toLocaleString()+" candidates; "+review.length.toLocaleString()+" need review.";
+  }catch(error){$("recognitionStatus").textContent=error.message;}
+  finally{button.disabled=generatedCurrentWords.length===0;}
+}
+$("recognizeGenerated").onclick=recognizeGeneratedPage;
+$("copyRecognized").onclick=async()=>{
+  const words=[...$("recognizedWords").querySelectorAll(".combination-tile")].map(tile=>tile.textContent);
+  if(!words.length){$("recognitionStatus").textContent="There are no recognized words to copy.";return;}
+  await copyText(words.join("\n"));$("recognitionStatus").textContent="Copied "+words.length.toLocaleString()+" Amharic words.";
+};
+$("copyReview").onclick=async()=>{
+  const words=[...$("recognitionReview").querySelectorAll(".combination-tile")].map(tile=>tile.textContent);
+  if(!words.length){$("recognitionStatus").textContent="There are no uncertain words to copy.";return;}
+  await copyText(words.join("\n"));$("recognitionStatus").textContent="Copied "+words.length.toLocaleString()+" Amharic words for review.";
+};
 
 function meaningfulFilterPayload(){return {search:$("msearch").value,word_length:$("mlength").value,first_symbol:$("mfirst").value,last_symbol:$("mlast").value,sense:$("msense").value,source:$("msource").value,word_kind:$("mkind").value};}
 function meaningfulQueryKey(){return JSON.stringify({...payload(),...meaningfulFilterPayload()});}
