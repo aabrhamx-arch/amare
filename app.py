@@ -103,11 +103,20 @@ def rank_permutation(symbols, parsed):
 def parse_word(word, symbols):
     # Find a valid exact segmentation using distinct supplied symbols.
     # Backtracking handles overlapping/multi-character symbols safely.
+    return _parse_word_with_prefix(word, _symbol_prefixes(tuple(symbols)))
+
+
+@lru_cache(maxsize=32)
+def _symbol_prefixes(symbols):
     by_prefix = {}
     for sym in symbols:
         by_prefix.setdefault(sym[0], []).append(sym)
     for key in by_prefix:
         by_prefix[key].sort(key=len, reverse=True)
+    return {key: tuple(values) for key, values in by_prefix.items()}
+
+
+def _parse_word_with_prefix(word, by_prefix):
     def walk(pos, used):
         if pos == len(word):
             return used
@@ -877,12 +886,12 @@ def _iter_builtin_file(path):
         return
 
 
-def _load_word_cache():
+def _load_word_cache(progress_callback=None):
     with _WORD_CACHE_LOCK:
-        return _load_word_cache_impl()
+        return _load_word_cache_impl(progress_callback=progress_callback)
 
 
-def _load_word_cache_impl():
+def _load_word_cache_impl(progress_callback=None):
     global _WORD_CACHE_SIGNATURE, _WORD_CACHE
     files = _source_files()
     signature = []
@@ -897,7 +906,9 @@ def _load_word_cache_impl():
         return _WORD_CACHE
 
     source_info, word_sources, raw_count = [], {}, 0
-    for (path, source_id, label, category, removable) in files:
+    for file_index, (path, source_id, label, category, removable) in enumerate(files, 1):
+        if progress_callback:
+            progress_callback(None, None, f"Loading dictionary sources ({file_index}/{len(files)}): {label}")
         source_bit = 1 << len(source_info)
         language = _source_language(source_id)
         pattern = ETHIOPIC_RE if language == "amharic" else LATIN_WORD_RE
@@ -920,6 +931,9 @@ def _load_word_cache_impl():
             if not source_mask & source_bit:
                 word_sources[word] = source_mask | source_bit
                 source_word_count += 1
+                if progress_callback and source_word_count % 10000 == 0:
+                    progress_callback(None, None,
+                                      f"Loading dictionary sources ({file_index}/{len(files)}): {label} · {source_word_count:,} words")
         source_info.append({"id": source_id, "name": label, "kind": category,
                             "language": language, "words": source_word_count, "removable": removable})
     duplicates = raw_count - len(word_sources)
@@ -987,6 +1001,7 @@ _MEANINGFUL_SEARCH_JOBS = {}
 _MEANINGFUL_SEARCH_JOBS_LOCK = threading.RLock()
 _MEANINGFUL_SEARCH_QUEUED_TTL = 120
 _MEANINGFUL_SEARCH_IDLE_TTL = 15 * 60
+_MAX_ACTIVE_MEANINGFUL_SEARCHES = 2
 _CREATIVE_SEARCH_JOBS = {}
 _CREATIVE_SEARCH_JOBS_LOCK = threading.RLock()
 _CREATIVE_SEARCH_QUEUED_TTL = 120
@@ -1111,6 +1126,7 @@ def _iter_matching_records(symbols, lo, hi, filters=None, progress_callback=None
     """Yield matching rows one at a time instead of caching a row object per word."""
     filters = filters or {}
     words, _, source_info, word_sources = _WORD_CACHE
+    word_prefixes = _symbol_prefixes(tuple(symbols))
     info_by_id = {source["id"]: source for source in source_info}
     source_masks = _source_mask_for_ids(source_info)
     dictionary_mask = sum(
@@ -1121,7 +1137,7 @@ def _iter_matching_records(symbols, lo, hi, filters=None, progress_callback=None
     for index, word in enumerate(words, 1):
         if progress_callback and index % 25000 == 0:
             progress_callback(index, len(words))
-        parsed = parse_word(word, symbols)
+        parsed = _parse_word_with_prefix(word, word_prefixes)
         if parsed is None or not lo <= len(parsed) <= hi:
             continue
         if filters.get("length") and str(len(parsed)) != filters["length"]:
@@ -1149,11 +1165,14 @@ def _iter_matching_records(symbols, lo, hi, filters=None, progress_callback=None
 
 def meaningful_records(data, symbols, lo, hi, progress_callback=None):
     """Return matching candidates; API paging uses meaningful_page to bound memory."""
-    _load_word_cache()
+    _load_word_cache(progress_callback=progress_callback)
     filters = _filter_values(data or {})
     if filters["sense"]:
         candidates = []
-        for row in _iter_matching_records(symbols, lo, hi, filters):
+        def report_candidates(done, total):
+            if progress_callback:
+                progress_callback(done, total, f"Preparing sense candidates ({done:,} of {total:,} words)")
+        for row in _iter_matching_records(symbols, lo, hi, filters, report_candidates):
             candidates.append(row)
             if len(candidates) > GEMINI_SENSE_MAX_WORDS:
                 raise ValueError(
@@ -1168,11 +1187,14 @@ def meaningful_records(data, symbols, lo, hi, progress_callback=None):
 
 def meaningful_page(data, symbols, lo, hi, start, limit, progress_callback=None):
     """Count all matches but retain only one page unless Gemini must classify them."""
-    _load_word_cache()
+    _load_word_cache(progress_callback=progress_callback)
     filters = _filter_values(data or {})
     if filters["sense"]:
         candidates = []
-        for row in _iter_matching_records(symbols, lo, hi, filters):
+        def report_candidates(done, total):
+            if progress_callback:
+                progress_callback(done, total, f"Preparing sense candidates ({done:,} of {total:,} words)")
+        for row in _iter_matching_records(symbols, lo, hi, filters, report_candidates):
             candidates.append(row)
             if len(candidates) > GEMINI_SENSE_MAX_WORDS:
                 raise ValueError(
@@ -1298,13 +1320,16 @@ def _expire_stale_meaningful_search(job, now):
 def _run_meaningful_search_job(job_id, data):
     is_sense_search = bool(_filter_values(data).get("sense"))
 
-    def report(done, total):
+    def report(done=None, total=None, stage=None):
         with _MEANINGFUL_SEARCH_JOBS_LOCK:
             job = _MEANINGFUL_SEARCH_JOBS.get(job_id)
             if job is None:
                 return
-            job["done"], job["total"] = done, total
-            if is_sense_search:
+            if done is not None:
+                job["done"], job["total"] = done, total
+            if stage:
+                job["stage"] = stage
+            elif is_sense_search:
                 job["stage"] = (f"Classifying {done:,} of {total:,} candidate words with Gemini"
                                 if total else "Preparing matching word candidates")
             else:
@@ -1345,22 +1370,29 @@ def create_meaningful_search_job():
             raise ValueError(f"Start must be nonnegative and rows per page must be between 1 and {MAX_PAGE}.")
         now = time.time()
         signature = _meaningful_search_signature(data)
+        is_sense_search = bool(_filter_values(data).get("sense"))
         with _MEANINGFUL_SEARCH_JOBS_LOCK:
             for old_id, old_job in list(_MEANINGFUL_SEARCH_JOBS.items()):
                 _expire_stale_meaningful_search(old_job, now)
                 if old_job.get("status") in ("complete", "failed") and now - old_job.get("updated_at", now) > 3600:
                     _MEANINGFUL_SEARCH_JOBS.pop(old_id, None)
-            active_job = next((job for job in _MEANINGFUL_SEARCH_JOBS.values()
-                               if job.get("status") in ("queued", "running")), None)
+            active_jobs = [job for job in _MEANINGFUL_SEARCH_JOBS.values()
+                           if job.get("status") in ("queued", "running")]
+            active_job = next((job for job in active_jobs
+                               if job.get("query_signature") == signature), None)
             if active_job is not None:
-                if active_job.get("query_signature") == signature:
-                    return jsonify(job_id=active_job["id"], status=active_job["status"], resumed=True), 202
-                return jsonify(error="A dictionary word search is still running. Retry the same filters to resume it, or wait for it to finish."), 429
+                return jsonify(job_id=active_job["id"], status=active_job["status"], resumed=True), 202
+            active_sense_job = next((job for job in active_jobs if job.get("has_sense")), None)
+            if is_sense_search and active_sense_job is not None:
+                return jsonify(error="A sense classification is already running. Retry the same filters to resume it, or wait for it to finish."), 429
+            if len(active_jobs) >= _MAX_ACTIVE_MEANINGFUL_SEARCHES:
+                return jsonify(error="Two dictionary word searches are already running. Wait for one to finish, then retry your filters."), 429
             job_id = uuid.uuid4().hex
             _MEANINGFUL_SEARCH_JOBS[job_id] = {
                 "id": job_id, "status": "queued", "done": 0, "total": 0,
                 "stage": "Preparing matching word candidates", "error": None,
-                "result": None, "query_signature": signature, "updated_at": now
+                "result": None, "query_signature": signature, "has_sense": is_sense_search,
+                "updated_at": now
             }
         try:
             threading.Thread(target=_run_meaningful_search_job, args=(job_id, dict(data)),
