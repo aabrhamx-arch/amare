@@ -2804,6 +2804,98 @@ def export():
     return send_file(bio, mimetype=mime, as_attachment=True, download_name=stem+"."+ext)
 
 
+@app.post("/api/export-recognized")
+def export_recognized():
+    data = request.get_json(force=True)
+    try:
+        raw_words = data.get("words")
+        fmt = str(data.get("format", "txt")).lower()
+        if fmt not in {"txt", "csv", "docx", "pdf", "xlsx"}:
+            raise ValueError("Choose Word, PDF, Excel, CSV, or Text format.")
+        if not isinstance(raw_words, list) or not raw_words or len(raw_words) > _AMHARIC_RECOGNITION_PAGE_LIMIT:
+            raise ValueError(f"Export between 1 and {_AMHARIC_RECOGNITION_PAGE_LIMIT} recognized words.")
+        words, seen = [], set()
+        for raw_word in raw_words:
+            if not isinstance(raw_word, str):
+                raise ValueError("The recognized-word list is invalid.")
+            word = unicodedata.normalize("NFC", raw_word.strip())
+            if not word or any(not "\u1200" <= char <= "\u137F" for char in word):
+                raise ValueError("Exports accept Ethiopic-script Amharic words only.")
+            if word not in seen:
+                seen.add(word)
+                words.append(word)
+
+        bio = BytesIO()
+        if fmt == "txt":
+            bio.write("\n".join(words).encode("utf-8-sig"))
+            mime = "text/plain; charset=utf-8"
+        elif fmt == "csv":
+            stream = StringIO()
+            writer = csv.writer(stream)
+            writer.writerow(["Amharic word"])
+            writer.writerows([[word] for word in words])
+            bio.write(stream.getvalue().encode("utf-8-sig"))
+            mime = "text/csv; charset=utf-8"
+        elif fmt == "docx":
+            from docx import Document
+            document = Document()
+            for word in words:
+                document.add_paragraph(word)
+            document.save(bio)
+            mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        elif fmt == "xlsx":
+            from openpyxl import Workbook
+            workbook = Workbook(write_only=True)
+            sheet = workbook.create_sheet("Amharic words")
+            sheet.append(["Amharic word"])
+            for word in words:
+                sheet.append([word])
+            workbook.save(bio)
+            mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        else:
+            from reportlab.pdfgen import canvas
+            from reportlab.lib.pagesizes import A4
+            from reportlab.pdfbase import pdfmetrics
+            from reportlab.pdfbase.ttfonts import TTFont
+            import glob
+            width, height = A4
+            font_name = "Helvetica"
+            windows_fonts = os.path.join(os.environ.get("WINDIR", "C:\\Windows"), "Fonts")
+            font_candidates = [
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+                "/usr/share/fonts/truetype/noto/NotoSansEthiopic-Regular.ttf",
+                os.path.join(windows_fonts, "Nyala.ttf"),
+                os.path.join(windows_fonts, "nyala.ttf")
+            ]
+            font_candidates += glob.glob("/usr/share/fonts/**/*Ethiopic*.ttf", recursive=True)
+            for font_path in font_candidates:
+                if os.path.exists(font_path):
+                    try:
+                        pdfmetrics.registerFont(TTFont("AmharicExport", font_path))
+                        font_name = "AmharicExport"
+                        break
+                    except Exception:
+                        pass
+            page = canvas.Canvas(bio, pagesize=A4, pageCompression=1)
+            y = height - 40
+            page.setFont(font_name, 12)
+            for word in words:
+                for offset in range(0, len(word), 76):
+                    if y < 36:
+                        page.showPage()
+                        y = height - 40
+                        page.setFont(font_name, 12)
+                    page.drawString(36, y, word[offset:offset + 76])
+                    y -= 18
+            page.save()
+            mime = "application/pdf"
+        bio.seek(0)
+        return send_file(bio, mimetype=mime, as_attachment=True,
+                         download_name=f"amharic_words_{len(words)}.{fmt}", max_age=0)
+    except Exception as exc:
+        return jsonify(error=str(exc)), 400
+
+
 # Full-dataset, single-file exports. These exporters write to disk incrementally
 # so the complete generated result set is never held in RAM.
 def _export_iterator(kind, symbols, lo, hi):

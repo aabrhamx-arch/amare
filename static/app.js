@@ -40,6 +40,7 @@ function markConfigurationChanged(){
   $("recognizeGenerated").disabled=true;
   $("copyRecognized").disabled=true;
   $("copyReview").disabled=true;
+  $("downloadRecognized").disabled=true;
   $("recognizedResults").hidden=true;
   $("recognitionStatus").textContent="";
   $("status").textContent="Settings changed. Recalculate before viewing or exporting.";
@@ -103,6 +104,7 @@ async function loadGenerated(){
   $("recognizeGenerated").disabled=true;
   $("copyRecognized").disabled=true;
   $("copyReview").disabled=true;
+  $("downloadRecognized").disabled=true;
   $("recognizedResults").hidden=true;
   $("recognitionStatus").textContent="";
   try{
@@ -168,6 +170,7 @@ async function recognizeGeneratedPage(){
     $("recognizedResults").hidden=false;
     $("copyRecognized").disabled=accepted.length===0;
     $("copyReview").disabled=review.length===0;
+    $("downloadRecognized").disabled=accepted.length===0;
     $("recognitionStatus").textContent="Gemini recognized "+accepted.length.toLocaleString()+" of "+generatedCurrentWords.length.toLocaleString()+" candidates; "+review.length.toLocaleString()+" need review.";
   }catch(error){$("recognitionStatus").textContent=error.message;}
   finally{button.disabled=generatedCurrentWords.length===0;}
@@ -182,6 +185,29 @@ $("copyReview").onclick=async()=>{
   const words=[...$("recognitionReview").querySelectorAll(".combination-tile")].map(tile=>tile.textContent);
   if(!words.length){$("recognitionStatus").textContent="There are no uncertain words to copy.";return;}
   await copyText(words.join("\n"));$("recognitionStatus").textContent="Copied "+words.length.toLocaleString()+" Amharic words for review.";
+};
+$("downloadRecognized").onclick=async()=>{
+  const words=[...$("recognizedWords").querySelectorAll(".combination-tile")].map(tile=>tile.textContent);
+  if(!words.length){$("recognitionStatus").textContent="There are no recognized words to download.";return;}
+  const button=$("downloadRecognized");button.disabled=true;
+  try{
+    const response=await fetch("/api/export-recognized",{
+      method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({words,format:$("recognitionFormat").value})
+    });
+    if(!response.ok){
+      const contentType=response.headers.get("content-type")||"";
+      if(contentType.toLowerCase().includes("json")){
+        const error=await response.json();throw Error(error.error||"Recognized-word export failed.");
+      }
+      throw Error("Recognized-word export failed (HTTP "+response.status+").");
+    }
+    const blob=await response.blob(),url=URL.createObjectURL(blob),link=document.createElement("a");
+    link.href=url;link.download="amharic_words."+$("recognitionFormat").value;link.hidden=true;
+    document.body.appendChild(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+    $("recognitionStatus").textContent="Downloaded "+words.length.toLocaleString()+" Amharic words.";
+  }catch(error){$("recognitionStatus").textContent=error.message;}
+  finally{button.disabled=words.length===0;}
 };
 
 function meaningfulFilterPayload(){return {search:$("msearch").value,word_length:$("mlength").value,first_symbol:$("mfirst").value,last_symbol:$("mlast").value,sense:$("msense").value,source:$("msource").value,word_kind:$("mkind").value};}

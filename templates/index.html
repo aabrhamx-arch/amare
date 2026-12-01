@@ -53,6 +53,14 @@
       <div id="recognizedWords" class="combination-grid"></div>
       <h3>Possible words to review</h3>
       <div id="recognitionReview" class="combination-grid"></div>
+      <div class="fields">
+        <label>Recognized-word format<select id="recognitionFormat">
+          <option value="docx">Word (.docx)</option><option value="pdf">PDF</option>
+          <option value="xlsx">Excel (.xlsx)</option><option value="csv">CSV</option>
+          <option value="txt">Text (.txt)</option>
+        </select></label>
+        <button id="downloadRecognized" disabled>Download recognized words</button>
+      </div>
       <p class="hint">Gemini checks only the generated combinations on the current page. It returns exact Amharic candidates without English meanings; results are best-effort, not dictionary-verified.</p>
     </div>
     <div class="exportbar">
@@ -155,6 +163,6 @@
 
   <footer>Order matters: መቸ and ቸመ are different. No supplied symbol can be reused within one result. Dictionary-backed and corpus-only forms remain separately labeled.</footer>
 </main>
-<script src="/static/app.js?v=20261201-ai-word-recognition"></script>
+<script src="/static/app.js?v=20261201-ai-word-recognition-exports"></script>
 </body>
 </html>
