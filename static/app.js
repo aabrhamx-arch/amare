@@ -31,7 +31,7 @@ async function refreshAiStatus(){
     const result=await requestJson("/api/ai/status");
     $("aiStatus").textContent=result.configured
       ? `Gemini key detected (${result.model}). The key stays on the server.`
-      : "Gemini is not linked yet. Set GEMINI_API_KEY for your Windows user, then search by sense.";
+      : "Gemini is not connected. Add GEMINI_API_KEY to this server's environment to use AI word recognition and sense search.";
   }catch(error){$("aiStatus").textContent=`Gemini status unavailable: ${error.message}`;}
 }
 function markConfigurationChanged(){
