@@ -1006,6 +1006,7 @@ _CREATIVE_SEARCH_JOBS = {}
 _CREATIVE_SEARCH_JOBS_LOCK = threading.RLock()
 _CREATIVE_SEARCH_QUEUED_TTL = 120
 _CREATIVE_SEARCH_IDLE_TTL = 15 * 60
+_MAX_ACTIVE_CREATIVE_SEARCHES = 2
 
 
 def _save_export_job(job):
@@ -2023,12 +2024,14 @@ def _start_creative_search_job(data):
             _expire_stale_creative_search(old_job, now)
             if old_job.get("status") in ("complete", "failed") and now - old_job.get("updated_at", now) > 3600:
                 _CREATIVE_SEARCH_JOBS.pop(old_id, None)
-        active_job = next((job for job in _CREATIVE_SEARCH_JOBS.values()
-                           if job.get("status") in ("queued", "running")), None)
+        active_jobs = [job for job in _CREATIVE_SEARCH_JOBS.values()
+                       if job.get("status") in ("queued", "running")]
+        active_job = next((job for job in active_jobs
+                           if job.get("query_signature") == signature), None)
         if active_job is not None:
-            if active_job.get("query_signature") == signature:
-                return jsonify(job_id=active_job["id"], status=active_job["status"], resumed=True), 202
-            return jsonify(error="Another dictionary or writing request is still running. Retry the same request to resume it, or wait for it to finish."), 429
+            return jsonify(job_id=active_job["id"], status=active_job["status"], resumed=True), 202
+        if len(active_jobs) >= _MAX_ACTIVE_CREATIVE_SEARCHES:
+            return jsonify(error="Two dictionary or writing requests are already running. Retry the same request to resume it, or wait for one to finish."), 429
         job_id = uuid.uuid4().hex
         _CREATIVE_SEARCH_JOBS[job_id] = {
             "id": job_id, "status": "queued", "stage": initial_stage,
