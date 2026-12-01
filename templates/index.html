@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Alphabet Combination Generator</title>
-  <link rel="stylesheet" href="/static/style.css?v=20261201-ai-only-writer">
+  <link rel="stylesheet" href="/static/style.css?v=20261201-recognize-all">
 </head>
 <body>
 <main>
@@ -44,24 +44,26 @@
     <div class="actions">
       <button id="recognizeGenerated" class="primary" disabled>Recognize meaningful words</button>
       <button id="copyRecognized" disabled>Copy recognized words</button>
-      <button id="copyReview" disabled>Copy words to review</button>
       <span id="recognitionStatus" class="hint" role="status"></span>
     </div>
-    <p class="hint">Gemini checks only the combinations shown on this page, in batches of up to 100. Each new batch uses API quota. Accepted and uncertain results show as Amharic words only; AI recognition is best-effort and does not use your dictionary.</p>
+    <p class="hint">Gemini checks every generated combination for the selected length range in background batches. Each batch uses Gemini API quota. A scan can pause when quota is reached; click the button again later to resume. Results show meaningful Amharic words only, without definitions or dictionary lookup. One scan is limited to 250,000 combinations.</p>
     <div id="recognizedResults" hidden>
-      <h3>AI-recognized Amharic words</h3>
+      <h3>Meaningful Amharic words</h3>
       <div id="recognizedWords" class="combination-grid"></div>
-      <h3>Possible words to review</h3>
-      <div id="recognitionReview" class="combination-grid"></div>
+      <div id="recognitionPager" class="actions" hidden>
+        <button id="recognizedPrevious" type="button">Previous</button>
+        <span id="recognizedPageInfo" class="hint"></span>
+        <button id="recognizedNext" type="button">Next</button>
+      </div>
       <div class="fields">
-        <label>Recognized-word format<select id="recognitionFormat">
+        <label>Meaningful-word format<select id="recognitionFormat">
           <option value="docx">Word (.docx)</option><option value="pdf">PDF</option>
           <option value="xlsx">Excel (.xlsx)</option><option value="csv">CSV</option>
           <option value="txt">Text (.txt)</option>
         </select></label>
         <button id="downloadRecognized" disabled>Download recognized words</button>
       </div>
-      <p class="hint">Gemini checks only the generated combinations on the current page. It returns exact Amharic candidates without English meanings; results are best-effort, not dictionary-verified.</p>
+      <p class="hint">The result list contains only exact Ethiopic-script candidates classified as meaningful Amharic words. AI recognition can make mistakes.</p>
     </div>
     <div class="exportbar">
       <strong>Download generated combinations as a table</strong>
@@ -148,8 +150,8 @@
     <div class="actions"><button id="creativeSend" class="primary" type="button">Write my poem</button><span id="creativeStatus" class="hint" role="status"></span></div>
   </section>
 
-  <footer>Order matters: መቸ and ቸመ are different. No supplied symbol can be reused within one result. Gemini recognizes candidates on the current generated page and writes directly from your prompt.</footer>
+  <footer>Order matters: መቸ and ቸመ are different. No supplied symbol can be reused within one result. Gemini recognizes combinations in the selected length range and writes directly from your prompt.</footer>
 </main>
-<script src="/static/app.js?v=20261201-ai-only-writer"></script>
+<script src="/static/app.js?v=20261201-recognize-all"></script>
 </body>
 </html>

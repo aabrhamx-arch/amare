@@ -46,6 +46,7 @@ progress{display:block;width:min(100%,520px);height:16px;margin-top:10px;accent-
 .word-list-tile small{color:#68758a;font-size:11px;line-height:1.3;font-weight:450;}
 .word-list-page-info{color:#68758a;font-size:13px;}
 .word-list-pager{display:flex;gap:9px;flex-wrap:wrap;}
+#recognizedWords{max-height:560px;overflow:auto;}
 #creativePrompt{min-height:82px;}
 @media(max-width:600px){.source-row{align-items:flex-start}.tablewrap table{min-width:680px}}
 .dictionary-tools-panel{display:none!important}

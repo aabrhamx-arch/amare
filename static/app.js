@@ -1,6 +1,8 @@
 const $=id=>document.getElementById(id);
 const numericControl=(id,fallback)=>{const control=$(id);return control?(Number(control.value)||fallback):fallback;};
-let analyzed=false, generatedTotal=0, meaningfulTotal=0, lastSuccessfulMeaningfulQuery=null, generatedCurrentWords=[];
+let analyzed=false, generatedTotal=0, analysisTotal=0, generatedByLength={}, meaningfulTotal=0, lastSuccessfulMeaningfulQuery=null;
+let recognizedWordResults=[], recognizedWordPage=0;
+const RECOGNIZED_WORD_PAGE_SIZE=500;
 const formats=[["docx","Word (.docx)"],["pdf","PDF"],["xlsx","Excel (.xlsx)"],["csv","CSV"],["txt","Text (.txt)"],["accdb","Access Database (.accdb)"]];
 document.querySelectorAll(".format").forEach(select=>formats.forEach(([value,label])=>{
   const option=document.createElement("option"); option.value=value; option.textContent=label; select.appendChild(option);
@@ -36,12 +38,12 @@ async function refreshAiStatus(){
 }
 function markConfigurationChanged(){
   analyzed=false;
-  generatedCurrentWords=[];
+  analysisTotal=0;generatedByLength={};recognizedWordResults=[];recognizedWordPage=0;
   $("recognizeGenerated").disabled=true;
   $("copyRecognized").disabled=true;
-  $("copyReview").disabled=true;
   $("downloadRecognized").disabled=true;
   $("recognizedResults").hidden=true;
+  $("recognitionPager").hidden=true;
   $("recognitionStatus").textContent="";
   $("status").textContent="Settings changed. Recalculate before viewing or exporting.";
 }
@@ -49,6 +51,7 @@ function markConfigurationChanged(){
 
 async function runAnalysis(){
   const result=await post("/api/analyze",payload()); analyzed=true; generatedTotal=result.total;
+  analysisTotal=result.total;generatedByLength=Object.fromEntries(result.counts.map(item=>[String(item.length),item.count]));
   $("status").textContent=`${result.unique_count} unique symbols (${result.duplicates_removed} duplicate inputs removed)`;
   $("counts").textContent=result.counts.map(item=>`${item.length} symbols: ${item.count.toLocaleString()} results`).join("\n")+
     `\nTOTAL: ${result.total.toLocaleString()} combinations, lengths ${result.min_length}–${result.max_length}.`;
@@ -60,8 +63,16 @@ async function runAnalysis(){
   $("mdupes").textContent=result.dictionary_duplicates_removed==null?"—":result.dictionary_duplicates_removed.toLocaleString();
   populateLengthFilters(result.min_length,result.max_length);
   populateLetterFilters();
+  updateRecognitionAvailability();
   $("gstart").value=1; $("mstart").value=1;
   return result;
+}
+function recognitionUniverseTotal(){
+  const selectedLength=$("glength").value;
+  return selectedLength?Number(generatedByLength[selectedLength]||0):analysisTotal;
+}
+function updateRecognitionAvailability(){
+  $("recognizeGenerated").disabled=!analyzed||recognitionUniverseTotal()<=0;
 }
 function populateLengthFilters(min,max){
   for(const id of ["glength","mlength"]){
@@ -100,27 +111,25 @@ function showGeneratedTable(records){
   $("generated").replaceChildren(grid);
 }
 async function loadGenerated(){
-  generatedCurrentWords=[];
-  $("recognizeGenerated").disabled=true;
   $("copyRecognized").disabled=true;
-  $("copyReview").disabled=true;
   $("downloadRecognized").disabled=true;
+  recognizedWordResults=[];recognizedWordPage=0;
   $("recognizedResults").hidden=true;
+  $("recognitionPager").hidden=true;
   $("recognitionStatus").textContent="";
   try{
     if(!analyzed)await runAnalysis();
     const start=Math.max(0,Number($("gstart").value)-1),limit=Number($("glimit").value);
     const query=$("gsearch").value.trim();
     const result=await post("/api/generated",{...payload(),start,limit,generated_length:$("glength").value,search_exact:query});
-    generatedCurrentWords=result.result_rows.map(item=>item.combination);
     generatedTotal=result.total;showGeneratedTable(result.result_rows);
-    $("recognizeGenerated").disabled=generatedCurrentWords.length===0;
+    updateRecognitionAvailability();
     $("ginfo").textContent=query?(result.total?`Exact combination found at result ${result.result_rows[0].ordinal.toLocaleString()}.`:"No exact combination matches the supplied symbols and selected lengths."):`Showing ${(result.start+1).toLocaleString()}–${result.end.toLocaleString()} of ${result.total.toLocaleString()} generated combinations.`;
     $("gprev").disabled=start===0;$("gnext").disabled=!result.has_more;
   }catch(error){$("ginfo").textContent=error.message;}
 }
 $("generate").onclick=loadGenerated;
-$("glength").onchange=()=>{$("gstart").value=1;loadGenerated();};
+$("glength").onchange=()=>{$("gstart").value=1;updateRecognitionAvailability();loadGenerated();};
 $("glimit").onchange=()=>{$("gstart").value=1;loadGenerated();};
 $("gcolumns").onchange=()=>{
   for(const id of ["generated","meaningful"]){
@@ -141,53 +150,62 @@ function renderRecognitionGrid(container,words){
   });
   grid.style.setProperty("--combination-columns",String(numericControl("gcolumns",10)));
 }
-async function recognizeGeneratedPage(){
-  if(!generatedCurrentWords.length){$("recognitionStatus").textContent="Show a generated-combinations page first.";return;}
+function renderRecognizedWordPage(){
+  const start=recognizedWordPage*RECOGNIZED_WORD_PAGE_SIZE;
+  renderRecognitionGrid("recognizedWords",recognizedWordResults.slice(start,start+RECOGNIZED_WORD_PAGE_SIZE));
+  const end=Math.min(start+RECOGNIZED_WORD_PAGE_SIZE,recognizedWordResults.length);
+  $("recognizedPageInfo").textContent=recognizedWordResults.length
+    ?`Showing ${(start+1).toLocaleString()}–${end.toLocaleString()} of ${recognizedWordResults.length.toLocaleString()} meaningful words.`:"";
+  $("recognitionPager").hidden=recognizedWordResults.length<=RECOGNIZED_WORD_PAGE_SIZE;
+  $("recognizedPrevious").disabled=recognizedWordPage===0;
+  $("recognizedNext").disabled=end>=recognizedWordResults.length;
+}
+async function recognizeAllGenerated(){
+  const total=recognitionUniverseTotal();
+  if(!total){$("recognitionStatus").textContent="Calculate combinations first, then select a word length if needed.";return;}
   const button=$("recognizeGenerated");button.disabled=true;$("copyRecognized").disabled=true;
   $("recognizedResults").hidden=true;
-  $("recognitionStatus").textContent="Starting Amharic word recognition…";
+  $("recognitionStatus").textContent=`Starting recognition for ${total.toLocaleString()} generated combinations…`;
   try{
     const started=await post("/api/creative/write",{
-      ...payload(),generated_length:$("glength").value,content_type:"recognize",language:"amharic",scope:"automatic",
-      prompt:"Recognize established Amharic words in the supplied generated combinations.",
-      candidates:generatedCurrentWords,history:[]
+      ...payload(),generated_length:$("glength").value,content_type:"recognize",language:"amharic",scope:"all",
+      prompt:"Recognize meaningful Amharic words from all generated combinations.",history:[]
     });
-    if(!started.job_id)throw Error("The Amharic recognition job could not be started.");
+    if(!started.job_id)throw Error("The meaningful-word recognition job could not be started.");
     const jobUrl="/api/creative/search-jobs/"+encodeURIComponent(started.job_id);
-    let job;
+    let job,pausedMessage="";
     while(true){
       await new Promise(resolve=>setTimeout(resolve,1200));
       job=await requestJson(jobUrl);
       if(job.status==="complete")break;
-      if(job.status==="failed")throw Error(job.error||"Amharic word recognition failed.");
+      if(job.status==="paused"){pausedMessage=job.error||"Gemini paused this scan. Click again later to resume.";break;}
+      if(job.status==="failed")throw Error(job.error||"Meaningful-word recognition failed.");
       const progress=job.total?" ("+Number(job.done||0).toLocaleString()+" of "+Number(job.total).toLocaleString()+")":"";
-      $("recognitionStatus").textContent=(job.stage||"Checking Amharic words")+progress+"…";
+      $("recognitionStatus").textContent=(job.stage||"Checking all generated combinations")+progress+"…";
     }
-    const result=job.result||{},accepted=(result.entries||[]).map(entry=>entry.word).filter(Boolean);
-    const review=Array.isArray(result.review_words)?result.review_words:[];
-    renderRecognitionGrid("recognizedWords",accepted);
-    renderRecognitionGrid("recognitionReview",review);
+    const result=job.result||{};
+    recognizedWordResults=(result.entries||[]).map(entry=>entry.word).filter(Boolean);
+    recognizedWordPage=0;renderRecognizedWordPage();
     $("recognizedResults").hidden=false;
-    $("copyRecognized").disabled=accepted.length===0;
-    $("copyReview").disabled=review.length===0;
-    $("downloadRecognized").disabled=accepted.length===0;
-    $("recognitionStatus").textContent="Gemini recognized "+accepted.length.toLocaleString()+" of "+generatedCurrentWords.length.toLocaleString()+" candidates; "+review.length.toLocaleString()+" need review.";
+    $("copyRecognized").disabled=recognizedWordResults.length===0;
+    $("downloadRecognized").disabled=recognizedWordResults.length===0;
+    const scanned=Number(result.scanned_count)||0,totalScanned=Number(result.candidate_count)||total;
+    $("recognitionStatus").textContent=pausedMessage
+      ?`Scan paused after ${scanned.toLocaleString()} of ${totalScanned.toLocaleString()} combinations. Found ${recognizedWordResults.length.toLocaleString()} meaningful Amharic words so far. ${pausedMessage}`
+      :`Checked all ${totalScanned.toLocaleString()} generated combinations and found ${recognizedWordResults.length.toLocaleString()} meaningful Amharic words.`;
   }catch(error){$("recognitionStatus").textContent=error.message;}
-  finally{button.disabled=generatedCurrentWords.length===0;}
+  finally{button.disabled=!analyzed||recognitionUniverseTotal()<=0;}
 }
-$("recognizeGenerated").onclick=recognizeGeneratedPage;
+$("recognizedPrevious").onclick=()=>{recognizedWordPage=Math.max(0,recognizedWordPage-1);renderRecognizedWordPage();};
+$("recognizedNext").onclick=()=>{recognizedWordPage+=1;renderRecognizedWordPage();};
+$("recognizeGenerated").onclick=recognizeAllGenerated;
 $("copyRecognized").onclick=async()=>{
-  const words=[...$("recognizedWords").querySelectorAll(".combination-tile")].map(tile=>tile.textContent);
+  const words=recognizedWordResults;
   if(!words.length){$("recognitionStatus").textContent="There are no recognized words to copy.";return;}
   await copyText(words.join("\n"));$("recognitionStatus").textContent="Copied "+words.length.toLocaleString()+" Amharic words.";
 };
-$("copyReview").onclick=async()=>{
-  const words=[...$("recognitionReview").querySelectorAll(".combination-tile")].map(tile=>tile.textContent);
-  if(!words.length){$("recognitionStatus").textContent="There are no uncertain words to copy.";return;}
-  await copyText(words.join("\n"));$("recognitionStatus").textContent="Copied "+words.length.toLocaleString()+" Amharic words for review.";
-};
 $("downloadRecognized").onclick=async()=>{
-  const words=[...$("recognizedWords").querySelectorAll(".combination-tile")].map(tile=>tile.textContent);
+  const words=recognizedWordResults;
   if(!words.length){$("recognitionStatus").textContent="There are no recognized words to download.";return;}
   const button=$("downloadRecognized");button.disabled=true;
   try{
