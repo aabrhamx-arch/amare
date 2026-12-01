@@ -48,3 +48,4 @@ progress{display:block;width:min(100%,520px);height:16px;margin-top:10px;accent-
 .word-list-pager{display:flex;gap:9px;flex-wrap:wrap;}
 #creativePrompt{min-height:82px;}
 @media(max-width:600px){.source-row{align-items:flex-start}.tablewrap table{min-width:680px}}
+.dictionary-tools-panel{display:none!important}
