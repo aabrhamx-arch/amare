@@ -1297,6 +1297,45 @@ def generated():
     except Exception as e:
         return jsonify(error=str(e)), 400
 
+
+@app.post("/api/generated-filtered")
+def generated_filtered():
+    """Locally page generated combinations narrowed by their first and last symbols."""
+    try:
+        data = request.get_json(force=True)
+        symbols, _, lo, hi = config(data)
+        selected_length = _selected_length(data, lo, hi)
+        scan_lo = scan_hi = selected_length if selected_length else None
+        if scan_lo is None:
+            scan_lo, scan_hi = lo, hi
+        first_symbol = unicodedata.normalize("NFC", str(data.get("first_symbol", "")).strip()) or None
+        last_symbol = unicodedata.normalize("NFC", str(data.get("last_symbol", "")).strip()) or None
+        if first_symbol and first_symbol not in symbols:
+            raise ValueError("Choose a starting symbol from the supplied alphabet.")
+        if last_symbol and last_symbol not in symbols:
+            raise ValueError("Choose an ending symbol from the supplied alphabet.")
+        total = sum(_filtered_combination_count_for_length(symbols, length, first_symbol, last_symbol)
+                    for length in range(scan_lo, scan_hi + 1))
+        start = int(data.get("start", 0))
+        limit = max(1, min(MAX_PAGE, int(data.get("limit", 100))))
+        if start < 0:
+            raise ValueError("Start cannot be negative.")
+        if total == 0:
+            if start == 0:
+                return jsonify(start=0, end=0, total=0, result_rows=[], has_more=False)
+            raise ValueError("Start position is outside the matching combinations.")
+        if start >= total:
+            raise ValueError("Start position is outside the matching combinations.")
+        rows = _page_filtered_combinations_range(symbols, scan_lo, scan_hi, start, limit,
+                                       first_symbol, last_symbol)
+        result_rows = [{"combination": word, "length": len(parse_word(word, symbols)), "status": "Generated"}
+                       for word in rows]
+        end = start + len(result_rows)
+        return jsonify(start=start, end=end, total=total, result_rows=result_rows,
+                       has_more=end < total)
+    except Exception as exc:
+        return jsonify(error=str(exc)), 400
+
 @app.post("/api/meaningful")
 def meaningful():
     try:
@@ -1959,7 +1998,7 @@ def _run_creative_search_job(job_id, data):
                 recognized = list(job["recognized_words"])
                 recognized_set = set(recognized)
             while offset < total:
-                batch = _page_recognition_range(
+                batch = _page_filtered_combinations_range(
                     symbols, scan_lo, scan_hi, offset, _AMHARIC_RECOGNITION_BATCH_SIZE,
                     first_symbol, last_symbol
                 )
@@ -2260,7 +2299,7 @@ def _gemini_recognize_amharic_batch(candidates):
     return valid_words, []
 
 
-def _recognition_count_for_length(symbols, length, first_symbol=None, last_symbol=None):
+def _filtered_combination_count_for_length(symbols, length, first_symbol=None, last_symbol=None):
     count = len(symbols)
     if first_symbol and first_symbol not in symbols:
         return 0
@@ -2277,7 +2316,7 @@ def _recognition_count_for_length(symbols, length, first_symbol=None, last_symbo
     return p_count(count, length)
 
 
-def _page_recognition_candidates(symbols, length, start, limit, first_symbol=None, last_symbol=None):
+def _page_filtered_combinations(symbols, length, start, limit, first_symbol=None, last_symbol=None):
     if not first_symbol and not last_symbol:
         return page_generated(symbols, length, length, start, limit)
     if first_symbol and last_symbol:
@@ -2294,15 +2333,15 @@ def _page_recognition_candidates(symbols, length, start, limit, first_symbol=Non
     return [fixed_symbol + item if first_symbol else item + fixed_symbol for item in middle]
 
 
-def _page_recognition_range(symbols, lo, hi, start, limit, first_symbol=None, last_symbol=None):
+def _page_filtered_combinations_range(symbols, lo, hi, start, limit, first_symbol=None, last_symbol=None):
     offset, remaining, results = start, limit, []
     for length in range(lo, hi + 1):
-        count = _recognition_count_for_length(symbols, length, first_symbol, last_symbol)
+        count = _filtered_combination_count_for_length(symbols, length, first_symbol, last_symbol)
         if offset >= count:
             offset -= count
             continue
         take = min(remaining, count - offset)
-        results.extend(_page_recognition_candidates(
+        results.extend(_page_filtered_combinations(
             symbols, length, offset, take, first_symbol, last_symbol
         ))
         remaining -= take
@@ -2310,6 +2349,16 @@ def _page_recognition_range(symbols, lo, hi, start, limit, first_symbol=None, la
             break
         offset = 0
     return results
+
+
+def _iter_filtered_combinations(symbols, lo, hi, first_symbol=None, last_symbol=None):
+    for length in range(lo, hi + 1):
+        total = _filtered_combination_count_for_length(symbols, length, first_symbol, last_symbol)
+        for start in range(0, total, MAX_PAGE):
+            limit = min(MAX_PAGE, total - start)
+            yield from _page_filtered_combinations(
+                symbols, length, start, limit, first_symbol, last_symbol
+            )
 
 
 def _recognition_plan_from_request(data):
@@ -2324,7 +2373,7 @@ def _recognition_plan_from_request(data):
         raise ValueError("Choose a starting symbol from the supplied alphabet.")
     if last_symbol and last_symbol not in symbols:
         raise ValueError("Choose an ending symbol from the supplied alphabet.")
-    total = sum(_recognition_count_for_length(symbols, length, first_symbol, last_symbol)
+    total = sum(_filtered_combination_count_for_length(symbols, length, first_symbol, last_symbol)
                 for length in range(scan_lo, scan_hi + 1))
     if not total:
         raise ValueError("No generated combinations match the selected length and start/end filters.")
@@ -3123,6 +3172,7 @@ def _build_full_export(data, progress_callback=None):
         matches = None
         selected_length = None
         page_only = False
+        local_scan = False
         columns = 7
         start = 0
         if kind == "meaningful":
@@ -3134,6 +3184,7 @@ def _build_full_export(data, progress_callback=None):
         else:
             selected_length = _selected_length(data, lo, hi)
             page_only = data.get("page_only") is True
+            local_scan = data.get("local_scan") is True
             columns = int(data.get("columns", 7))
             if not 1 <= columns <= 42:
                 raise ValueError("Download columns must be between 1 and 42.")
@@ -3143,7 +3194,24 @@ def _build_full_export(data, progress_callback=None):
             exact_parsed = parse_word(exact_query, symbols) if exact_query else None
             exact_valid = bool(exact_parsed is not None and lo <= len(exact_parsed) <= hi and
                                (selected_length is None or len(exact_parsed) == selected_length))
-            full_total = p_count(len(symbols), selected_length) if selected_length else total_count(symbols, lo, hi)
+            first_symbol = unicodedata.normalize("NFC", str(data.get("first_symbol", "")).strip()) or None
+            last_symbol = unicodedata.normalize("NFC", str(data.get("last_symbol", "")).strip()) or None
+            if local_scan:
+                if first_symbol and first_symbol not in symbols:
+                    raise ValueError("Choose a starting symbol from the supplied alphabet.")
+                if last_symbol and last_symbol not in symbols:
+                    raise ValueError("Choose an ending symbol from the supplied alphabet.")
+                scan_lo = scan_hi = selected_length if selected_length else None
+                if scan_lo is None:
+                    scan_lo, scan_hi = lo, hi
+                full_total = sum(_filtered_combination_count_for_length(symbols, length, first_symbol, last_symbol)
+                                 for length in range(scan_lo, scan_hi + 1))
+                if exact_query:
+                    exact_valid = exact_valid and (not first_symbol or exact_query.startswith(first_symbol)) and \
+                                  (not last_symbol or exact_query.endswith(last_symbol))
+            else:
+                scan_lo, scan_hi = lo, hi
+                full_total = p_count(len(symbols), selected_length) if selected_length else total_count(symbols, lo, hi)
             if exact_query:
                 total = 1 if exact_valid else 0
             elif page_only:
@@ -3157,6 +3225,14 @@ def _build_full_export(data, progress_callback=None):
                 if exact_query:
                     if exact_valid:
                         yield exact_query
+                    return
+                if local_scan:
+                    if page_only:
+                        yield from _page_filtered_combinations_range(symbols, scan_lo, scan_hi, start, limit,
+                                                           first_symbol, last_symbol)
+                    else:
+                        yield from _iter_filtered_combinations(symbols, scan_lo, scan_hi,
+                                                               first_symbol, last_symbol)
                     return
                 yield from iter_rows(symbols, lo, hi, start=start if page_only else 0,
                                      amount=limit if page_only else None,
@@ -3174,7 +3250,9 @@ def _build_full_export(data, progress_callback=None):
         _check_export_space(total, fmt, symbols, selected_length or hi, matches)
         length_label = f"{selected_length}-only" if selected_length else f"{lo}-to-{hi}"
         scope_label = f"PAGE_{start + 1}-{start + total}" if page_only else "ALL"
-        stem = f"{kind}_{length_label}_{scope_label}_{columns}col" if kind == "generated" else f"{kind}_{length_label}_{scope_label}"
+        stem = (f"local_scan_{length_label}_{scope_label}_{columns}col" if local_scan else
+                f"{kind}_{length_label}_{scope_label}_{columns}col" if kind == "generated" else
+                f"{kind}_{length_label}_{scope_label}")
         fd, path = _make_export_temp("." + fmt)
         os.close(fd)
         if fmt in ("txt", "csv"):

@@ -34,11 +34,6 @@
       <label>Rows per page<select id="glimit"><option>50</option><option selected>100</option><option>250</option><option>500</option></select></label>
       <label>Columns per row<select id="gcolumns"><option>3</option><option>4</option><option>5</option><option>6</option><option>7</option><option>8</option><option>9</option><option selected>10</option></select></label>
     </div>
-    <div class="fields">
-      <label>Scan words starting with<select id="recognitionFirst"><option value="">Any first symbol</option></select></label>
-      <label>Scan words ending with<select id="recognitionLast"><option value="">Any last symbol</option></select></label>
-    </div>
-    <p class="hint">These filters apply to meaningful-word recognition and skip combinations that do not match. The generated-combinations list above remains unchanged.</p>
     <div class="fields"><label>Find an exact combination<input id="gsearch" type="search" placeholder="For example, መቸ"></label><button id="gsearchButton">Find exact result</button></div>
     <div class="actions">
       <button id="generate" class="primary">Show results</button>
@@ -46,6 +41,29 @@
     </div>
     <p id="ginfo" class="hint"></p>
     <div id="generated" class="tablewrap"></div>
+    <div class="exportbar">
+      <strong>Scan combinations locally</strong>
+      <p class="hint">Filter generated combinations by their first or last symbol using this site’s generator. This scan does not call Gemini and does not determine whether a combination is a real word.</p>
+      <div class="fields">
+        <label>Starts with<select id="localScanFirst"><option value="">Any first symbol</option></select></label>
+        <label>Ends with<select id="localScanLast"><option value="">Any last symbol</option></select></label>
+        <label>Start result number<input id="localScanStart" type="number" min="1" value="1"></label>
+        <label>Rows per page<select id="localScanLimit"><option>50</option><option selected>100</option><option>250</option><option>500</option></select></label>
+      </div>
+      <div class="actions">
+        <button id="localScanButton" class="primary">Find combinations locally</button>
+        <button id="localScanPrevious" disabled>Previous</button>
+        <button id="localScanNext" disabled>Next</button>
+        <span id="localScanInfo" class="hint" role="status"></span>
+      </div>
+      <div id="localScanResults" class="tablewrap"></div>
+      <div class="fields">
+        <label>File format<select id="localScanFormat" class="format"></select></label>
+        <button id="localScanDownload" disabled>Download all matching combinations</button>
+      </div>
+      <progress id="localScanProgress" max="100" value="0" hidden></progress>
+      <p id="localScanExportStatus" class="hint" role="status"></p>
+    </div>
     <div class="actions">
       <button id="recognizeGenerated" class="primary" disabled>Recognize meaningful words</button>
       <button id="copyRecognized" disabled>Copy recognized words</button>
@@ -157,6 +175,6 @@
 
   <footer>Order matters: መቸ and ቸመ are different. No supplied symbol can be reused within one result. Gemini recognizes combinations in the selected length range and writes directly from your prompt.</footer>
 </main>
-<script src="/static/app.js?v=20261202-scan-filters"></script>
+<script src="/static/app.js?v=20261202-local-scan"></script>
 </body>
 </html>

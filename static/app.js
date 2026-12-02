@@ -12,11 +12,19 @@ const formats=[["docx","Word (.docx)"],["pdf","PDF"],["xlsx","Excel (.xlsx)"],["
 document.querySelectorAll(".format").forEach(select=>formats.forEach(([value,label])=>{
   const option=document.createElement("option"); option.value=value; option.textContent=label; select.appendChild(option);
 }));
+$("localScanFormat").value="txt";
 
 function payload(){return {alphabet:$("alphabet").value,min_length:Number($("min").value),max_length:Number($("max").value)}}
 async function post(url,data){
   const response=await fetch(url,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(data)});
   return readJsonResponse(response);
+}
+function clearLocalScanOutput(message=""){
+  $("localScanResults").replaceChildren();
+  $("localScanInfo").textContent=message;
+  $("localScanPrevious").disabled=true;
+  $("localScanNext").disabled=true;
+  $("localScanDownload").disabled=true;
 }
 async function requestJson(url,options){
   const response=await fetch(url,options);
@@ -44,6 +52,7 @@ async function refreshAiStatus(){
 function markConfigurationChanged(){
   analyzed=false;
   recognizedWordResults=[];recognizedWordPage=0;
+  clearLocalScanOutput("Settings changed. Recalculate combinations before scanning.");
   $("recognizeGenerated").disabled=true;
   $("copyRecognized").disabled=true;
   $("downloadRecognized").disabled=true;
@@ -77,8 +86,6 @@ function recognitionUniverseTotal(){
   const selectedLength=Number($("glength").value)||0;
   const min=selectedLength||Number($("min").value),max=selectedLength||Math.min(Number($("max").value),symbols.length);
   if(!Number.isInteger(min)||!Number.isInteger(max)||min<1||max<min)return 0n;
-  const first=$("recognitionFirst").value.normalize("NFC"),last=$("recognitionLast").value.normalize("NFC");
-  if((first&&!symbols.includes(first))||(last&&!symbols.includes(last)))return 0n;
   const permutations=(n,k)=>{
     if(k<0||k>n)return 0n;
     let count=1n;
@@ -86,22 +93,13 @@ function recognitionUniverseTotal(){
     return count;
   };
   let total=0n;
-  for(let length=min;length<=max;length++){
-    if(first&&last){
-      if(length===1){if(first===last)total+=1n;}
-      else if(first!==last&&length>=2)total+=permutations(symbols.length-2,length-2);
-    }else if(first||last){
-      total+=permutations(symbols.length-1,length-1);
-    }else{
-      total+=permutations(symbols.length,length);
-    }
-  }
+  for(let length=min;length<=max;length++)total+=permutations(symbols.length,length);
   return total;
 }
 function updateRecognitionAvailability(){
   const total=recognitionUniverseTotal();
   $("recognizeGenerated").disabled=!analyzed||total<=0n;
-  if(analyzed&&total===0n)$("recognitionStatus").textContent="No combinations match the selected length and start/end filters.";
+  if(analyzed&&total===0n)$("recognitionStatus").textContent="No generated combinations match the selected lengths.";
 }
 function populateLengthFilters(min,max){
   for(const id of ["glength","mlength"]){
@@ -113,7 +111,7 @@ function populateLengthFilters(min,max){
 }
 function populateLetterFilters(){
   const symbols=[...new Set($("alphabet").value.split(/[\s,;|]+/).map(value=>value.trim().normalize("NFC")).filter(Boolean))];
-  for(const [id,label] of [["mfirst","Any starting symbol"],["mlast","Any ending symbol"],["recognitionFirst","Any first symbol"],["recognitionLast","Any last symbol"]]){
+  for(const [id,label] of [["mfirst","Any starting symbol"],["mlast","Any ending symbol"],["localScanFirst","Any first symbol"],["localScanLast","Any last symbol"]]){
     const select=$(id),previous=select.value;
     select.replaceChildren(new Option(label,""));
     symbols.forEach(symbol=>select.add(new Option(symbol,symbol)));
@@ -125,7 +123,7 @@ $("analyze").onclick=async()=>{
   catch(error){analyzed=false;$("status").textContent=error.message;}
 };
 
-function showGeneratedTable(records){
+function showGeneratedTable(records,containerId="generated"){
   const grid=document.createElement("div");
   grid.className="combination-grid";
   grid.setAttribute("role","list");
@@ -137,7 +135,7 @@ function showGeneratedTable(records){
     tile.textContent=item.combination;
     grid.appendChild(tile);
   });
-  $("generated").replaceChildren(grid);
+  $(containerId).replaceChildren(grid);
 }
 async function loadGenerated(){
   $("copyRecognized").disabled=true;
@@ -158,9 +156,9 @@ async function loadGenerated(){
   }catch(error){$("ginfo").textContent=error.message;}
 }
 $("generate").onclick=loadGenerated;
-$("glength").onchange=()=>{$("gstart").value=1;updateRecognitionAvailability();loadGenerated();};
-$("recognitionFirst").onchange=()=>{clearRecognitionOutput();updateRecognitionAvailability();if(recognitionUniverseTotal()>0n&&analyzed)$("recognitionStatus").textContent="Start filter changed. Run recognition to apply it.";};
-$("recognitionLast").onchange=()=>{clearRecognitionOutput();updateRecognitionAvailability();if(recognitionUniverseTotal()>0n&&analyzed)$("recognitionStatus").textContent="End filter changed. Run recognition to apply it.";};
+$("glength").onchange=()=>{$("gstart").value=1;$("localScanStart").value=1;clearLocalScanOutput("Length changed. Run a new local scan.");updateRecognitionAvailability();loadGenerated();};
+$("localScanFirst").onchange=()=>{$("localScanStart").value=1;clearLocalScanOutput("Start filter changed. Run a new local scan.");};
+$("localScanLast").onchange=()=>{$("localScanStart").value=1;clearLocalScanOutput("End filter changed. Run a new local scan.");};
 $("glimit").onchange=()=>{$("gstart").value=1;loadGenerated();};
 $("gcolumns").onchange=()=>{
   for(const id of ["generated","meaningful"]){
@@ -172,6 +170,42 @@ $("gsearchButton").onclick=()=>{$("gstart").value=1;loadGenerated();};
 $("gsearch").addEventListener("keydown",event=>{if(event.key==="Enter"){$("gstart").value=1;loadGenerated();}});
 $("gprev").onclick=()=>{$("gstart").value=Math.max(1,Number($("gstart").value)-Number($("glimit").value));loadGenerated();};
 $("gnext").onclick=()=>{$("gstart").value=Number($("gstart").value)+Number($("glimit").value);loadGenerated();};
+
+let localScanLoading=false;
+async function loadLocalScan(){
+  if(localScanLoading)return;
+  localScanLoading=true;
+  const controls=["alphabet","min","max","analyze","glength","localScanFirst","localScanLast","localScanStart","localScanLimit","localScanButton"].map(id=>$(id));
+  const previousStates=controls.map(control=>control.disabled);
+  controls.forEach(control=>control.disabled=true);
+  $("localScanInfo").textContent="Scanning combinations locally…";
+  $("localScanDownload").disabled=true;
+  try{
+    if(!analyzed)await runAnalysis();
+    const start=Math.max(0,Number($("localScanStart").value)-1),limit=Number($("localScanLimit").value);
+    const result=await post("/api/generated-filtered",{
+      ...payload(),generated_length:$("glength").value,
+      first_symbol:$("localScanFirst").value,last_symbol:$("localScanLast").value,start,limit
+    });
+    showGeneratedTable(result.result_rows,"localScanResults");
+    if(result.total){
+      $("localScanStart").value=start+1;
+      $("localScanInfo").textContent=`Showing ${(result.start+1).toLocaleString()}–${result.end.toLocaleString()} of ${recognitionCountText(result.total)} matching combinations. Scanned locally; Gemini was not used.`;
+      $("localScanPrevious").disabled=start===0;
+      $("localScanNext").disabled=!result.has_more;
+      $("localScanDownload").disabled=false;
+    }else{
+      $("localScanInfo").textContent="No combinations match these length and start/end filters. Gemini was not used.";
+      $("localScanPrevious").disabled=true;$("localScanNext").disabled=true;
+    }
+  }catch(error){clearLocalScanOutput(error.message);}
+  finally{controls.forEach((control,index)=>control.disabled=previousStates[index]);localScanLoading=false;}
+}
+$("localScanButton").onclick=loadLocalScan;
+$("localScanStart").onchange=loadLocalScan;
+$("localScanPrevious").onclick=()=>{$("localScanStart").value=Math.max(1,Number($("localScanStart").value)-Number($("localScanLimit").value));loadLocalScan();};
+$("localScanNext").onclick=()=>{$("localScanStart").value=Number($("localScanStart").value)+Number($("localScanLimit").value);loadLocalScan();};
+$("localScanLimit").onchange=()=>{$("localScanStart").value=1;clearLocalScanOutput("Page size changed. Run a new local scan.");};
 
 function renderRecognitionGrid(container,words){
   const grid=$(container);grid.replaceChildren();
@@ -205,14 +239,13 @@ async function recognizeAllGenerated(){
   if(!total){$("recognitionStatus").textContent="Calculate combinations first, then select a word length if needed.";return;}
   const button=$("recognizeGenerated");button.disabled=true;$("copyRecognized").disabled=true;$("downloadRecognized").disabled=true;
   clearRecognitionOutput();
-  const lockedControls=["alphabet","min","max","glength","recognitionFirst","recognitionLast","analyze"].map(id=>$(id));
+  const lockedControls=["alphabet","min","max","glength","analyze"].map(id=>$(id));
   const previousStates=lockedControls.map(control=>control.disabled);
   lockedControls.forEach(control=>control.disabled=true);
   $("recognitionStatus").textContent=`Starting recognition across ${recognitionCountText(total)} combinations…`;
   try{
     const started=await post("/api/creative/write",{
       ...payload(),generated_length:$("glength").value,content_type:"recognize",language:"amharic",scope:"all",
-      recognition_first:$("recognitionFirst").value,recognition_last:$("recognitionLast").value,
       prompt:"Recognize meaningful Amharic words from all generated combinations.",history:[]
     });
     if(!started.job_id)throw Error("The meaningful-word recognition job could not be started.");
@@ -517,12 +550,12 @@ async function startExportJob(kind,format,extra,button,status,progress){
     let job=created.job;
     while(job.status==="queued"||job.status==="running"){
       progress.value=job.percent||0;
-      status.textContent=job.total?`${job.stage}: ${job.done.toLocaleString()} of ${job.total.toLocaleString()} (${job.percent}%).`:`${job.stage}…`;
+      status.textContent=job.total?`${job.stage}: ${recognitionCountText(job.done)} of ${recognitionCountText(job.total)} (${job.percent}%).`:`${job.stage}…`;
       await new Promise(resolve=>setTimeout(resolve,1000));
       job=(await requestJson(`/api/export-jobs/${job.id}`)).job;
     }
     if(job.status!=="complete")throw Error(job.error||"Export failed.");
-    progress.value=100;status.textContent=`Export ready: ${job.total.toLocaleString()} records. Download starting.`;
+    progress.value=100;status.textContent=`Export ready: ${recognitionCountText(job.total)} records. Download starting.`;
     const link=document.createElement("a");link.href=`/api/export-jobs/${job.id}/download`;link.hidden=true;
     document.body.appendChild(link);link.click();link.remove();
   }catch(error){status.textContent=error.message;}
@@ -540,6 +573,10 @@ $("gdownload").onclick=()=>startExportJob("generated",$("gformat").value,{
   columns:numericControl("gdownloadColumns",42),
   search_exact:$("gsearch").value.trim()
 },$("gdownload"),$("gexportStatus"),$("gprogress"));
+$("localScanDownload").onclick=()=>startExportJob("generated",$("localScanFormat").value,{
+  generated_length:$("glength").value,local_scan:true,page_only:false,start:0,limit:500,columns:1,
+  first_symbol:$("localScanFirst").value,last_symbol:$("localScanLast").value
+},$("localScanDownload"),$("localScanExportStatus"),$("localScanProgress"));
 $("mdownload").onclick=()=>startExportJob("meaningful",$("mformat").value,meaningfulFilterPayload(),$("mdownload"),$("mexportStatus"),$("mprogress"));
 
 async function refreshSources(){
