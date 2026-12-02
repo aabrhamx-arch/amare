@@ -1947,7 +1947,7 @@ def _run_creative_search_job(job_id, data):
         if is_word_list:
             output_language = "amharic"
         if is_word_recognition:
-            symbols, selected_length, lo, hi, total = _recognition_plan_from_request(data)
+            symbols, scan_lo, scan_hi, first_symbol, last_symbol, total = _recognition_plan_from_request(data)
             with _CREATIVE_SEARCH_JOBS_LOCK:
                 job = _CREATIVE_SEARCH_JOBS.get(job_id)
                 if job is None:
@@ -1959,9 +1959,9 @@ def _run_creative_search_job(job_id, data):
                 recognized = list(job["recognized_words"])
                 recognized_set = set(recognized)
             while offset < total:
-                batch = page_generated(
-                    symbols, selected_length or lo, selected_length or hi,
-                    offset, _AMHARIC_RECOGNITION_BATCH_SIZE
+                batch = _page_recognition_range(
+                    symbols, scan_lo, scan_hi, offset, _AMHARIC_RECOGNITION_BATCH_SIZE,
+                    first_symbol, last_symbol
                 )
                 if not batch:
                     break
@@ -2260,13 +2260,75 @@ def _gemini_recognize_amharic_batch(candidates):
     return valid_words, []
 
 
+def _recognition_count_for_length(symbols, length, first_symbol=None, last_symbol=None):
+    count = len(symbols)
+    if first_symbol and first_symbol not in symbols:
+        return 0
+    if last_symbol and last_symbol not in symbols:
+        return 0
+    if first_symbol and last_symbol:
+        if length == 1:
+            return int(first_symbol == last_symbol)
+        if first_symbol == last_symbol or length < 2:
+            return 0
+        return p_count(count - 2, length - 2)
+    if first_symbol or last_symbol:
+        return p_count(count - 1, length - 1) if length >= 1 else 0
+    return p_count(count, length)
+
+
+def _page_recognition_candidates(symbols, length, start, limit, first_symbol=None, last_symbol=None):
+    if not first_symbol and not last_symbol:
+        return page_generated(symbols, length, length, start, limit)
+    if first_symbol and last_symbol:
+        if length == 1:
+            return [first_symbol] if first_symbol == last_symbol and start == 0 and limit else []
+        if first_symbol == last_symbol or length < 2:
+            return []
+        remaining = [symbol for symbol in symbols if symbol not in (first_symbol, last_symbol)]
+        middle = page_generated(remaining, length - 2, length - 2, start, limit)
+        return [first_symbol + item + last_symbol for item in middle]
+    fixed_symbol = first_symbol or last_symbol
+    remaining = [symbol for symbol in symbols if symbol != fixed_symbol]
+    middle = page_generated(remaining, length - 1, length - 1, start, limit)
+    return [fixed_symbol + item if first_symbol else item + fixed_symbol for item in middle]
+
+
+def _page_recognition_range(symbols, lo, hi, start, limit, first_symbol=None, last_symbol=None):
+    offset, remaining, results = start, limit, []
+    for length in range(lo, hi + 1):
+        count = _recognition_count_for_length(symbols, length, first_symbol, last_symbol)
+        if offset >= count:
+            offset -= count
+            continue
+        take = min(remaining, count - offset)
+        results.extend(_page_recognition_candidates(
+            symbols, length, offset, take, first_symbol, last_symbol
+        ))
+        remaining -= take
+        if remaining <= 0:
+            break
+        offset = 0
+    return results
+
+
 def _recognition_plan_from_request(data):
     symbols, _, lo, hi = config(data)
     selected_length = _selected_length(data, lo, hi)
-    total = p_count(len(symbols), selected_length) if selected_length else total_count(symbols, lo, hi)
+    scan_lo = scan_hi = selected_length if selected_length else None
+    if scan_lo is None:
+        scan_lo, scan_hi = lo, hi
+    first_symbol = unicodedata.normalize("NFC", str(data.get("recognition_first", "")).strip()) or None
+    last_symbol = unicodedata.normalize("NFC", str(data.get("recognition_last", "")).strip()) or None
+    if first_symbol and first_symbol not in symbols:
+        raise ValueError("Choose a starting symbol from the supplied alphabet.")
+    if last_symbol and last_symbol not in symbols:
+        raise ValueError("Choose an ending symbol from the supplied alphabet.")
+    total = sum(_recognition_count_for_length(symbols, length, first_symbol, last_symbol)
+                for length in range(scan_lo, scan_hi + 1))
     if not total:
-        raise ValueError("There are no generated combinations to recognize with these settings.")
-    return symbols, selected_length, lo, hi, total
+        raise ValueError("No generated combinations match the selected length and start/end filters.")
+    return symbols, scan_lo, scan_hi, first_symbol, last_symbol, total
 
 
 def _creative_write_sync(data, progress_callback=None):

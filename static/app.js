@@ -1,9 +1,10 @@
 const $=id=>document.getElementById(id);
 const numericControl=(id,fallback)=>{const control=$(id);return control?(Number(control.value)||fallback):fallback;};
-let analyzed=false, generatedTotal=0, analysisTotal=0, generatedByLength={}, meaningfulTotal=0, lastSuccessfulMeaningfulQuery=null;
+let analyzed=false, generatedTotal=0, meaningfulTotal=0, lastSuccessfulMeaningfulQuery=null;
 let recognizedWordResults=[], recognizedWordPage=0;
 const RECOGNIZED_WORD_PAGE_SIZE=500;
 function recognitionCountText(value){
+  if(typeof value==="bigint")return value.toLocaleString();
   const count=Number(value);
   return Number.isFinite(count)?count.toLocaleString():"many";
 }
@@ -42,7 +43,7 @@ async function refreshAiStatus(){
 }
 function markConfigurationChanged(){
   analyzed=false;
-  analysisTotal=0;generatedByLength={};recognizedWordResults=[];recognizedWordPage=0;
+  recognizedWordResults=[];recognizedWordPage=0;
   $("recognizeGenerated").disabled=true;
   $("copyRecognized").disabled=true;
   $("downloadRecognized").disabled=true;
@@ -55,7 +56,6 @@ function markConfigurationChanged(){
 
 async function runAnalysis(){
   const result=await post("/api/analyze",payload()); analyzed=true; generatedTotal=result.total;
-  analysisTotal=result.total;generatedByLength=Object.fromEntries(result.counts.map(item=>[String(item.length),item.count]));
   $("status").textContent=`${result.unique_count} unique symbols (${result.duplicates_removed} duplicate inputs removed)`;
   $("counts").textContent=result.counts.map(item=>`${item.length} symbols: ${item.count.toLocaleString()} results`).join("\n")+
     `\nTOTAL: ${result.total.toLocaleString()} combinations, lengths ${result.min_length}–${result.max_length}.`;
@@ -72,11 +72,36 @@ async function runAnalysis(){
   return result;
 }
 function recognitionUniverseTotal(){
-  const selectedLength=$("glength").value;
-  return selectedLength?Number(generatedByLength[selectedLength]||0):analysisTotal;
+  const symbols=[...new Set($("alphabet").value.split(/[\s,;|]+/).map(value=>value.trim().normalize("NFC")).filter(Boolean))];
+  if(!symbols.length)return 0n;
+  const selectedLength=Number($("glength").value)||0;
+  const min=selectedLength||Number($("min").value),max=selectedLength||Math.min(Number($("max").value),symbols.length);
+  if(!Number.isInteger(min)||!Number.isInteger(max)||min<1||max<min)return 0n;
+  const first=$("recognitionFirst").value.normalize("NFC"),last=$("recognitionLast").value.normalize("NFC");
+  if((first&&!symbols.includes(first))||(last&&!symbols.includes(last)))return 0n;
+  const permutations=(n,k)=>{
+    if(k<0||k>n)return 0n;
+    let count=1n;
+    for(let index=0;index<k;index++)count*=BigInt(n-index);
+    return count;
+  };
+  let total=0n;
+  for(let length=min;length<=max;length++){
+    if(first&&last){
+      if(length===1){if(first===last)total+=1n;}
+      else if(first!==last&&length>=2)total+=permutations(symbols.length-2,length-2);
+    }else if(first||last){
+      total+=permutations(symbols.length-1,length-1);
+    }else{
+      total+=permutations(symbols.length,length);
+    }
+  }
+  return total;
 }
 function updateRecognitionAvailability(){
-  $("recognizeGenerated").disabled=!analyzed||recognitionUniverseTotal()<=0;
+  const total=recognitionUniverseTotal();
+  $("recognizeGenerated").disabled=!analyzed||total<=0n;
+  if(analyzed&&total===0n)$("recognitionStatus").textContent="No combinations match the selected length and start/end filters.";
 }
 function populateLengthFilters(min,max){
   for(const id of ["glength","mlength"]){
@@ -88,7 +113,7 @@ function populateLengthFilters(min,max){
 }
 function populateLetterFilters(){
   const symbols=[...new Set($("alphabet").value.split(/[\s,;|]+/).map(value=>value.trim().normalize("NFC")).filter(Boolean))];
-  for(const [id,label] of [["mfirst","Any starting symbol"],["mlast","Any ending symbol"]]){
+  for(const [id,label] of [["mfirst","Any starting symbol"],["mlast","Any ending symbol"],["recognitionFirst","Any first symbol"],["recognitionLast","Any last symbol"]]){
     const select=$(id),previous=select.value;
     select.replaceChildren(new Option(label,""));
     symbols.forEach(symbol=>select.add(new Option(symbol,symbol)));
@@ -134,6 +159,8 @@ async function loadGenerated(){
 }
 $("generate").onclick=loadGenerated;
 $("glength").onchange=()=>{$("gstart").value=1;updateRecognitionAvailability();loadGenerated();};
+$("recognitionFirst").onchange=()=>{clearRecognitionOutput();updateRecognitionAvailability();if(recognitionUniverseTotal()>0n&&analyzed)$("recognitionStatus").textContent="Start filter changed. Run recognition to apply it.";};
+$("recognitionLast").onchange=()=>{clearRecognitionOutput();updateRecognitionAvailability();if(recognitionUniverseTotal()>0n&&analyzed)$("recognitionStatus").textContent="End filter changed. Run recognition to apply it.";};
 $("glimit").onchange=()=>{$("gstart").value=1;loadGenerated();};
 $("gcolumns").onchange=()=>{
   for(const id of ["generated","meaningful"]){
@@ -164,15 +191,28 @@ function renderRecognizedWordPage(){
   $("recognizedPrevious").disabled=recognizedWordPage===0;
   $("recognizedNext").disabled=end>=recognizedWordResults.length;
 }
+function clearRecognitionOutput(){
+  recognizedWordResults=[];recognizedWordPage=0;
+  $("recognizedWords").replaceChildren();
+  $("recognizedPageInfo").textContent="";
+  $("recognitionPager").hidden=true;
+  $("recognizedResults").hidden=true;
+  $("copyRecognized").disabled=true;
+  $("downloadRecognized").disabled=true;
+}
 async function recognizeAllGenerated(){
   const total=recognitionUniverseTotal();
   if(!total){$("recognitionStatus").textContent="Calculate combinations first, then select a word length if needed.";return;}
-  const button=$("recognizeGenerated");button.disabled=true;$("copyRecognized").disabled=true;
-  $("recognizedResults").hidden=true;
+  const button=$("recognizeGenerated");button.disabled=true;$("copyRecognized").disabled=true;$("downloadRecognized").disabled=true;
+  clearRecognitionOutput();
+  const lockedControls=["alphabet","min","max","glength","recognitionFirst","recognitionLast","analyze"].map(id=>$(id));
+  const previousStates=lockedControls.map(control=>control.disabled);
+  lockedControls.forEach(control=>control.disabled=true);
   $("recognitionStatus").textContent=`Starting recognition across ${recognitionCountText(total)} combinations…`;
   try{
     const started=await post("/api/creative/write",{
       ...payload(),generated_length:$("glength").value,content_type:"recognize",language:"amharic",scope:"all",
+      recognition_first:$("recognitionFirst").value,recognition_last:$("recognitionLast").value,
       prompt:"Recognize meaningful Amharic words from all generated combinations.",history:[]
     });
     if(!started.job_id)throw Error("The meaningful-word recognition job could not be started.");
@@ -198,7 +238,7 @@ async function recognizeAllGenerated(){
       ?`Scan paused after ${recognitionCountText(scanned)} of ${recognitionCountText(totalScanned)} combinations. Found ${recognizedWordResults.length.toLocaleString()} meaningful Amharic words so far. ${pausedMessage}`
       :`Checked ${recognitionCountText(totalScanned)} generated combinations and found ${recognizedWordResults.length.toLocaleString()} meaningful Amharic words.`;
   }catch(error){$("recognitionStatus").textContent=error.message;}
-  finally{button.disabled=!analyzed||recognitionUniverseTotal()<=0;}
+  finally{lockedControls.forEach((control,index)=>control.disabled=previousStates[index]);button.disabled=!analyzed||recognitionUniverseTotal()<=0n;}
 }
 $("recognizedPrevious").onclick=()=>{recognizedWordPage=Math.max(0,recognizedWordPage-1);renderRecognizedWordPage();};
 $("recognizedNext").onclick=()=>{recognizedWordPage+=1;renderRecognizedWordPage();};
