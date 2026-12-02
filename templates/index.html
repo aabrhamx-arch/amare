@@ -46,7 +46,7 @@
       <button id="copyRecognized" disabled>Copy recognized words</button>
       <span id="recognitionStatus" class="hint" role="status"></span>
     </div>
-    <p class="hint">Gemini checks every generated combination for the selected length range in background batches. Each batch uses Gemini API quota. A scan can pause when quota is reached; click the button again later to resume. Results show meaningful Amharic words only, without definitions or dictionary lookup. One scan is limited to 250,000 combinations.</p>
+    <p class="hint">Gemini checks every generated combination for the selected length range in background batches, with no fixed combination-count limit. Each batch uses Gemini API quota, so very large scans can pause when quota is reached; click the button again later to resume. Results show meaningful Amharic words only, without definitions or dictionary lookup. Gemini quota and service uptime determine how quickly a scan finishes.</p>
     <div id="recognizedResults" hidden>
       <h3>Meaningful Amharic words</h3>
       <div id="recognizedWords" class="combination-grid"></div>
@@ -152,6 +152,6 @@
 
   <footer>Order matters: መቸ and ቸመ are different. No supplied symbol can be reused within one result. Gemini recognizes combinations in the selected length range and writes directly from your prompt.</footer>
 </main>
-<script src="/static/app.js?v=20261201-recognize-all"></script>
+<script src="/static/app.js?v=20261202-unlimited-scan"></script>
 </body>
 </html>

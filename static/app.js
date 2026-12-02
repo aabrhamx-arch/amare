@@ -3,6 +3,10 @@ const numericControl=(id,fallback)=>{const control=$(id);return control?(Number(
 let analyzed=false, generatedTotal=0, analysisTotal=0, generatedByLength={}, meaningfulTotal=0, lastSuccessfulMeaningfulQuery=null;
 let recognizedWordResults=[], recognizedWordPage=0;
 const RECOGNIZED_WORD_PAGE_SIZE=500;
+function recognitionCountText(value){
+  const count=Number(value);
+  return Number.isFinite(count)?count.toLocaleString():"many";
+}
 const formats=[["docx","Word (.docx)"],["pdf","PDF"],["xlsx","Excel (.xlsx)"],["csv","CSV"],["txt","Text (.txt)"],["accdb","Access Database (.accdb)"]];
 document.querySelectorAll(".format").forEach(select=>formats.forEach(([value,label])=>{
   const option=document.createElement("option"); option.value=value; option.textContent=label; select.appendChild(option);
@@ -165,7 +169,7 @@ async function recognizeAllGenerated(){
   if(!total){$("recognitionStatus").textContent="Calculate combinations first, then select a word length if needed.";return;}
   const button=$("recognizeGenerated");button.disabled=true;$("copyRecognized").disabled=true;
   $("recognizedResults").hidden=true;
-  $("recognitionStatus").textContent=`Starting recognition for ${total.toLocaleString()} generated combinations…`;
+  $("recognitionStatus").textContent=`Starting recognition across ${recognitionCountText(total)} combinations…`;
   try{
     const started=await post("/api/creative/write",{
       ...payload(),generated_length:$("glength").value,content_type:"recognize",language:"amharic",scope:"all",
@@ -180,7 +184,7 @@ async function recognizeAllGenerated(){
       if(job.status==="complete")break;
       if(job.status==="paused"){pausedMessage=job.error||"Gemini paused this scan. Click again later to resume.";break;}
       if(job.status==="failed")throw Error(job.error||"Meaningful-word recognition failed.");
-      const progress=job.total?" ("+Number(job.done||0).toLocaleString()+" of "+Number(job.total).toLocaleString()+")":"";
+      const progress=job.total?` (${recognitionCountText(job.done||0)} of ${recognitionCountText(job.total)})`:"";
       $("recognitionStatus").textContent=(job.stage||"Checking all generated combinations")+progress+"…";
     }
     const result=job.result||{};
@@ -191,8 +195,8 @@ async function recognizeAllGenerated(){
     $("downloadRecognized").disabled=recognizedWordResults.length===0;
     const scanned=Number(result.scanned_count)||0,totalScanned=Number(result.candidate_count)||total;
     $("recognitionStatus").textContent=pausedMessage
-      ?`Scan paused after ${scanned.toLocaleString()} of ${totalScanned.toLocaleString()} combinations. Found ${recognizedWordResults.length.toLocaleString()} meaningful Amharic words so far. ${pausedMessage}`
-      :`Checked all ${totalScanned.toLocaleString()} generated combinations and found ${recognizedWordResults.length.toLocaleString()} meaningful Amharic words.`;
+      ?`Scan paused after ${recognitionCountText(scanned)} of ${recognitionCountText(totalScanned)} combinations. Found ${recognizedWordResults.length.toLocaleString()} meaningful Amharic words so far. ${pausedMessage}`
+      :`Checked ${recognitionCountText(totalScanned)} generated combinations and found ${recognizedWordResults.length.toLocaleString()} meaningful Amharic words.`;
   }catch(error){$("recognitionStatus").textContent=error.message;}
   finally{button.disabled=!analyzed||recognitionUniverseTotal()<=0;}
 }

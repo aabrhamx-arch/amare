@@ -2266,11 +2266,6 @@ def _recognition_plan_from_request(data):
     total = p_count(len(symbols), selected_length) if selected_length else total_count(symbols, lo, hi)
     if not total:
         raise ValueError("There are no generated combinations to recognize with these settings.")
-    if total > GEMINI_SENSE_MAX_WORDS:
-        raise ValueError(
-            f"This generated set has {total:,} combinations, above the {GEMINI_SENSE_MAX_WORDS:,} recognition limit. "
-            "Choose a word length or reduce the selected length range, then try again."
-        )
     return symbols, selected_length, lo, hi, total
 
 
@@ -2772,8 +2767,8 @@ def export_recognized():
         fmt = str(data.get("format", "txt")).lower()
         if fmt not in {"txt", "csv", "docx", "pdf", "xlsx"}:
             raise ValueError("Choose Word, PDF, Excel, CSV, or Text format.")
-        if not isinstance(raw_words, list) or not raw_words or len(raw_words) > GEMINI_SENSE_MAX_WORDS:
-            raise ValueError(f"Export between 1 and {GEMINI_SENSE_MAX_WORDS:,} recognized words.")
+        if not isinstance(raw_words, list) or not raw_words:
+            raise ValueError("There are no recognized words to export.")
         words, seen = [], set()
         for raw_word in raw_words:
             if not isinstance(raw_word, str):
