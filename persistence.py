@@ -74,6 +74,13 @@ def ensure_schema():
                         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
                     )
                 """)
+                cursor.execute("""
+                    CREATE TABLE IF NOT EXISTS amare_recognized_amharic_words (
+                        word TEXT PRIMARY KEY,
+                        model TEXT NOT NULL,
+                        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                    )
+                """)
         _SCHEMA_READY = True
 
 
@@ -106,6 +113,29 @@ def write_classifications(model, sense, values):
                 "VALUES (%s, %s, %s, %s) ON CONFLICT (model, sense, entry_hash) "
                 "DO UPDATE SET is_match=EXCLUDED.is_match",
                 [(model, sense, digest, bool(is_match)) for digest, is_match in values.items()],
+            )
+
+
+def read_recognized_amharic_words():
+    if not postgres_enabled():
+        return []
+    ensure_schema()
+    with _connect() as connection:
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT word FROM amare_recognized_amharic_words")
+            return [row[0] for row in cursor.fetchall()]
+
+
+def write_recognized_amharic_words(words, model):
+    if not words or not postgres_enabled():
+        return
+    ensure_schema()
+    with _connect() as connection:
+        with connection.cursor() as cursor:
+            cursor.executemany(
+                "INSERT INTO amare_recognized_amharic_words(word, model) VALUES (%s, %s) "
+                "ON CONFLICT (word) DO NOTHING",
+                [(word, str(model or "unknown")) for word in dict.fromkeys(words)],
             )
 
 

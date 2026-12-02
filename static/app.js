@@ -267,9 +267,11 @@ async function recognizeAllGenerated(){
     $("copyRecognized").disabled=recognizedWordResults.length===0;
     $("downloadRecognized").disabled=recognizedWordResults.length===0;
     const scanned=Number(result.scanned_count)||0,totalScanned=Number(result.candidate_count)||total;
+    const sourceSummary=`Dictionary: ${recognitionCountText(result.dictionary_count||0)}; previously saved: ${recognitionCountText(result.saved_count||0)}; Gemini: ${recognitionCountText(result.ai_count||0)}.`;
+    const savedSummary=` Saved ${recognitionCountText(result.newly_saved||0)} new AI words for future scans.`;
     $("recognitionStatus").textContent=pausedMessage
-      ?`Scan paused after ${recognitionCountText(scanned)} of ${recognitionCountText(totalScanned)} combinations. Found ${recognizedWordResults.length.toLocaleString()} meaningful Amharic words so far. ${pausedMessage}`
-      :`Checked ${recognitionCountText(totalScanned)} generated combinations and found ${recognizedWordResults.length.toLocaleString()} meaningful Amharic words.`;
+      ?`Scan paused after ${recognitionCountText(scanned)} of ${recognitionCountText(totalScanned)} combinations. Found ${recognizedWordResults.length.toLocaleString()} meaningful Amharic words so far. ${sourceSummary}${savedSummary} ${pausedMessage}`
+      :`Checked ${recognitionCountText(totalScanned)} generated combinations and found ${recognizedWordResults.length.toLocaleString()} meaningful Amharic words. ${sourceSummary}${savedSummary}`;
   }catch(error){$("recognitionStatus").textContent=error.message;}
   finally{lockedControls.forEach((control,index)=>control.disabled=previousStates[index]);button.disabled=!analyzed||recognitionUniverseTotal()<=0n;}
 }
@@ -585,6 +587,29 @@ async function refreshSources(){
     select.replaceChildren(new Option("All sources",""));
     result.sources.forEach(source=>select.add(new Option(source.name,source.id)));
     if([...select.options].some(option=>option.value===previous))select.value=previous;
+    const list=$("sourceList");
+    if(list){
+      list.replaceChildren();
+      result.sources.forEach(source=>{
+        const row=document.createElement("div");row.className="source-row";
+        const details=document.createElement("div"),name=document.createElement("strong"),meta=document.createElement("span");
+        name.textContent=source.name;
+        meta.textContent=`${source.kind==="dictionary"?"Dictionary":"Corpus"} · ${source.language} · ${source.words==null?"Not loaded yet":`${source.words.toLocaleString()} word forms`}`;
+        details.append(name,meta);row.append(details);
+        if(source.removable){
+          const remove=document.createElement("button");remove.type="button";remove.className="small-button";remove.textContent="Remove";
+          remove.onclick=async()=>{
+            remove.disabled=true;
+            try{
+              const deleted=await requestJson("/api/dictionary/source",{method:"DELETE",headers:{"Content-Type":"application/json"},body:JSON.stringify({source:source.id})});
+              $("sourceStatus").textContent=deleted.message;$("mstart").value=1;await refreshSources();
+            }catch(error){$("sourceStatus").textContent=error.message;remove.disabled=false;}
+          };
+          row.append(remove);
+        }
+        list.append(row);
+      });
+    }
     if(result.loaded){
       $("dictcount").textContent=result.total_words.toLocaleString();
       $("sourcecount").textContent=result.sources.length.toLocaleString();
@@ -592,6 +617,19 @@ async function refreshSources(){
     }
   }catch(error){const status=$("sourceStatus");if(status)status.textContent=error.message;}
 }
+$("dictionaryImport").onclick=async()=>{
+  const file=$("dictionaryFile").files[0],button=$("dictionaryImport"),status=$("sourceStatus");
+  if(!file){status.textContent="Choose a vocabulary file first.";return;}
+  const form=new FormData();form.append("file",file);form.append("kind",$("dictionaryKind").value);form.append("language",$("dictionaryLanguage").value);
+  button.disabled=true;status.textContent="Importing and checking word forms…";
+  try{
+    const result=await requestJson("/api/dictionary/import",{method:"POST",body:form});
+    $("dictionaryFile").value="";status.textContent=result.message+" Saved words are available to future scans and dictionary filters.";
+    $("dictcount").textContent="—";$("sourcecount").textContent="—";$("mdupes").textContent="—";$("mstart").value=1;
+    await refreshSources();
+  }catch(error){status.textContent=error.message;}
+  finally{button.disabled=false;}
+};
 refreshSources();
 refreshAiStatus();
 updateSenseSearchButton();

@@ -18,7 +18,7 @@ On macOS/Linux, activate the virtual environment with `source .venv/bin/activate
 
 The filter checks the bundled `data/amharic_words.txt` starter lexicon plus all
 supported dictionary files in `data/sources/`. It imports Ethiopic-script tokens
-from TXT, DIC, WORDS, CSV, TSV, JSON and XLSX files, removes duplicates, then
+from TXT, DIC, WORDS, CSV, TSV, JSON, XLSX, DOC and DOCX files, removes duplicates, then
 checks whether each word can be segmented exactly into the entered symbols
 without reusing a symbol. The chosen minimum and maximum lengths are respected.
 
@@ -78,11 +78,18 @@ sense searches run as a background job and report classification progress. The d
 available to your key. Cache entries are tracked by model. The key stays on
 the Flask server.
 
-Use the Dictionary sources section to import TXT, DIC, WORDS, CSV, TSV, JSON or
-XLSX files. Select whether the file contains dictionary headwords or
+Use the dictionary import form to add TXT, DIC, WORDS, CSV, TSV, JSON, XLSX,
+DOC or DOCX files. Select whether the file contains dictionary headwords or
 corpus-derived forms. During local development, user-added files are stored in
 `data/sources/additional/`; the bundled starter lexicon and downloaded source
 files are preserved. You can remove only user-added files from the page.
+
+Generated-word recognition checks imported Amharic dictionary headwords first
+and accepts exact dictionary matches locally. Gemini checks candidates absent
+from the dictionary, then saves accepted words in the reusable Amharic lexicon.
+Future scans reuse those accepted words without another Gemini call. Local runs
+store this lexicon in `data/gemini_sense_cache.sqlite3`; Render stores it in the
+Neon PostgreSQL database when `DATABASE_URL` is configured.
 
 ### Render persistence with Neon
 

@@ -69,7 +69,7 @@
       <button id="copyRecognized" disabled>Copy recognized words</button>
       <span id="recognitionStatus" class="hint" role="status"></span>
     </div>
-    <p class="hint">Gemini checks every generated combination for the selected length range in background batches, with no fixed combination-count limit. Each batch uses Gemini API quota, so very large scans can pause when quota is reached; click the button again later to resume. Results show meaningful Amharic words only, without definitions or dictionary lookup. Gemini quota and service uptime determine how quickly a scan finishes.</p>
+    <p class="hint">The app first checks each combination against imported Amharic dictionaries and words saved from earlier AI scans. Dictionary matches are accepted locally; Gemini checks only unknown combinations. New AI-recognized words are saved for later scans. Large scans can pause when Gemini quota is reached; click again later to resume. Results contain Amharic words only, without definitions.</p>
     <div id="recognizedResults" hidden>
       <h3>Meaningful Amharic words</h3>
       <div id="recognizedWords" class="combination-grid"></div>
@@ -104,6 +104,18 @@
   <section class="panel dictionary-tools-panel">
     <h2>3 · Discover meaningful dictionary words</h2>
     <p class="hint">Filter imported Amharic or English headwords by alphabet, length, source, and sense. Click tiles to select verified dictionary words for the AI writer; hover a tile to see its source.</p>
+    <div class="exportbar">
+      <strong>Add a dictionary or word-list file</strong>
+      <p class="hint">Import Amharic or English headwords from TXT, DIC, WORDS, CSV, TSV, JSON, XLSX, DOC or DOCX. For Word documents, extracted text is searched for word forms, so use one headword per line or table cell to avoid importing words from definitions.</p>
+      <div class="fields">
+        <label>Source type<select id="dictionaryKind"><option value="dictionary">Dictionary headwords</option><option value="corpus">Corpus word forms</option></select></label>
+        <label>Language<select id="dictionaryLanguage"><option value="amharic">Amharic</option><option value="english">English</option></select></label>
+        <label>Vocabulary file<input id="dictionaryFile" type="file" accept=".txt,.dic,.words,.csv,.tsv,.json,.xlsx,.doc,.docx"></label>
+        <button id="dictionaryImport" class="primary" type="button">Import source</button>
+      </div>
+      <p id="sourceStatus" class="hint" role="status"></p>
+      <div id="sourceList" class="source-list"></div>
+    </div>
     <p id="aiStatus" class="hint" role="status">Checking Gemini connection…</p>
     <p class="hint">When you search by sense, candidate words and available dictionary definitions are sent to Google Gemini. First-time classifications use your Gemini API quota and may incur charges based on your Google plan; results are cached inside this project. Searches run in the background and show batch progress. The app allows at most 110 new Gemini requests per UTC day and 250,000 candidates per search. AI classifications can still make mistakes.</p>
     <div class="stats" id="wordstats">
@@ -175,6 +187,6 @@
 
   <footer>Order matters: መቸ and ቸመ are different. No supplied symbol can be reused within one result. Gemini recognizes combinations in the selected length range and writes directly from your prompt.</footer>
 </main>
-<script src="/static/app.js?v=20261202-local-scan"></script>
+<script src="/static/app.js?v=20261202-ai-dictionary-memory"></script>
 </body>
 </html>

@@ -12,13 +12,14 @@ from flask import Response, stream_with_context
 from persistence import (
     list_dictionary_sources, materialize_dictionary_source, object_storage_enabled,
     postgres_enabled, read_classifications, remove_dictionary_source,
-    reserve_daily_request, store_dictionary_source, write_classifications,
+    read_recognized_amharic_words, reserve_daily_request, store_dictionary_source,
+    write_classifications, write_recognized_amharic_words,
 )
 
 app = Flask(__name__)
 MAX_PAGE = 500
 app.config["MAX_CONTENT_LENGTH"] = 100 * 1024 * 1024
-ALLOWED_DICTIONARY_EXTENSIONS = {".txt", ".dic", ".words", ".csv", ".tsv", ".json", ".xlsx"}
+ALLOWED_DICTIONARY_EXTENSIONS = {".txt", ".dic", ".words", ".csv", ".tsv", ".json", ".xlsx", ".doc", ".docx"}
 
 
 @app.errorhandler(413)
@@ -261,6 +262,56 @@ def _extract_words(values, language="amharic"):
                 yield token
 
 
+def _extract_legacy_doc_text(path):
+    """Extract text from binary .doc files using Word on Windows or antiword elsewhere."""
+    if os.name == "nt":
+        word = document = None
+        initialized = False
+        try:
+            import pythoncom
+            from win32com.client import DispatchEx
+
+            pythoncom.CoInitialize()
+            initialized = True
+            word = DispatchEx("Word.Application")
+            word.Visible = False
+            word.DisplayAlerts = 0
+            word.AutomationSecurity = 3
+            document = word.Documents.Open(
+                os.path.abspath(path), ConfirmConversions=False, ReadOnly=True,
+                AddToRecentFiles=False, Visible=False, OpenAndRepair=True,
+            )
+            return document.Content.Text
+        except Exception:
+            pass
+        finally:
+            try:
+                if document is not None:
+                    document.Close(SaveChanges=0)
+            except Exception:
+                pass
+            try:
+                if word is not None:
+                    word.Quit(SaveChanges=0)
+            except Exception:
+                pass
+            if initialized:
+                try:
+                    pythoncom.CoUninitialize()
+                except Exception:
+                    pass
+
+    try:
+        from pyantiword.antiword_wrapper import extract_text
+        return extract_text(path)
+    except Exception:
+        pass
+    raise ValueError(
+        "Could not read this legacy .doc file. On Windows, install Microsoft Word; "
+        "otherwise convert the file to .docx and import it again."
+    ) from None
+
+
 def _iter_source_words(path, language="amharic"):
     """Yield extracted words from supported source formats without materializing a file."""
     ext = os.path.splitext(path)[1].lower()
@@ -293,8 +344,23 @@ def _iter_source_words(path, language="amharic"):
                 yield from _extract_words(values, language)
             finally:
                 wb.close()
-    except Exception:
-        # A damaged/unsupported source must not prevent the remaining dictionaries loading.
+        elif ext == ".docx":
+            from docx import Document
+            document = Document(path)
+            values = [paragraph.text for paragraph in document.paragraphs]
+            for table in document.tables:
+                for row in table.rows:
+                    values.extend(cell.text for cell in row.cells)
+            for section in document.sections:
+                values.extend(paragraph.text for paragraph in section.header.paragraphs)
+                values.extend(paragraph.text for paragraph in section.footer.paragraphs)
+            yield from _extract_words(values, language)
+        elif ext == ".doc":
+            yield from _extract_words([_extract_legacy_doc_text(path)], language)
+    except Exception as exc:
+        # Keep damaged sources from stopping other dictionaries; report invalid Word uploads clearly.
+        if ext in {".doc", ".docx"}:
+            raise ValueError(f"Could not read this {ext[1:].upper()} file. Check that it is a valid Word document.") from exc
         return
 
 
@@ -1011,6 +1077,8 @@ _AMHARIC_RECOGNITION_BATCH_SIZE = 100
 _AMHARIC_RECOGNITION_CACHE = {}
 _AMHARIC_RECOGNITION_CACHE_LOCK = threading.RLock()
 _AMHARIC_RECOGNITION_CACHE_TTL = 60 * 60
+_SAVED_AMHARIC_WORDS_CACHE = None
+_SAVED_AMHARIC_WORDS_LOCK = threading.RLock()
 
 
 def _is_ethiopic_word(value):
@@ -1027,6 +1095,57 @@ def _is_ethiopic_word(value):
             return False
         has_letter = has_letter or category.startswith("L")
     return has_letter
+
+
+def _load_saved_amharic_words(refresh=False):
+    """Load AI-accepted Amharic words saved for reuse in later scans."""
+    global _SAVED_AMHARIC_WORDS_CACHE
+    with _SAVED_AMHARIC_WORDS_LOCK:
+        if _SAVED_AMHARIC_WORDS_CACHE is None or refresh:
+            if postgres_enabled():
+                words = read_recognized_amharic_words()
+            else:
+                if os.path.islink(GEMINI_SENSE_CACHE_PATH) or not _inside_project(GEMINI_SENSE_CACHE_PATH):
+                    raise RuntimeError("The saved Amharic word store must remain inside the project folder.")
+                os.makedirs(os.path.dirname(GEMINI_SENSE_CACHE_PATH), exist_ok=True)
+                with sqlite3.connect(GEMINI_SENSE_CACHE_PATH, timeout=30) as db:
+                    db.execute("CREATE TABLE IF NOT EXISTS recognized_amharic_words (word TEXT PRIMARY KEY, model TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)")
+                    words = [row[0] for row in db.execute("SELECT word FROM recognized_amharic_words")]
+            _SAVED_AMHARIC_WORDS_CACHE = {
+                unicodedata.normalize("NFC", str(word).strip()) for word in words
+                if _is_ethiopic_word(str(word).strip())
+            }
+        return set(_SAVED_AMHARIC_WORDS_CACHE)
+
+
+def _save_recognized_amharic_words(words, model):
+    """Persist newly AI-accepted words and return the words newly added to the lexicon."""
+    global _SAVED_AMHARIC_WORDS_CACHE
+    normalized = list(dict.fromkeys(
+        unicodedata.normalize("NFC", str(word).strip()) for word in words
+        if _is_ethiopic_word(str(word).strip())
+    ))
+    if not normalized:
+        return set()
+    known = _load_saved_amharic_words()
+    new_words = set(normalized) - known
+    if postgres_enabled():
+        write_recognized_amharic_words(normalized, model)
+    else:
+        if os.path.islink(GEMINI_SENSE_CACHE_PATH) or not _inside_project(GEMINI_SENSE_CACHE_PATH):
+            raise RuntimeError("The saved Amharic word store must remain inside the project folder.")
+        os.makedirs(os.path.dirname(GEMINI_SENSE_CACHE_PATH), exist_ok=True)
+        with sqlite3.connect(GEMINI_SENSE_CACHE_PATH, timeout=30) as db:
+            db.execute("CREATE TABLE IF NOT EXISTS recognized_amharic_words (word TEXT PRIMARY KEY, model TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)")
+            db.executemany(
+                "INSERT OR IGNORE INTO recognized_amharic_words(word, model) VALUES (?, ?)",
+                [(word, str(model or "unknown")) for word in normalized],
+            )
+    with _SAVED_AMHARIC_WORDS_LOCK:
+        if _SAVED_AMHARIC_WORDS_CACHE is None:
+            _SAVED_AMHARIC_WORDS_CACHE = set()
+        _SAVED_AMHARIC_WORDS_CACHE.update(normalized)
+    return new_words
 
 
 def _save_export_job(job):
@@ -1987,16 +2106,40 @@ def _run_creative_search_job(job_id, data):
             output_language = "amharic"
         if is_word_recognition:
             symbols, scan_lo, scan_hi, first_symbol, last_symbol, total = _recognition_plan_from_request(data)
+            stage("Loading saved Amharic words for reuse", 0, total)
+            saved_words = _load_saved_amharic_words(refresh=True)
+            stage("Loading Amharic dictionary words", 0, total)
+            _words, _duplicates, source_info, word_sources = _load_word_cache(
+                progress_callback=lambda _done, _total, message: stage(message, 0, total)
+            )
+            dictionary_mask = sum(
+                1 << index for index, source in enumerate(source_info)
+                if source.get("kind") == "dictionary" and source.get("language") == "amharic"
+            )
             with _CREATIVE_SEARCH_JOBS_LOCK:
                 job = _CREATIVE_SEARCH_JOBS.get(job_id)
                 if job is None:
                     return
                 job.setdefault("next_offset", 0)
                 job.setdefault("recognized_words", [])
+                job.setdefault("recognized_sources", {})
+                job.setdefault("source_counts", {"dictionary": 0, "saved": 0, "ai": 0})
+                job.setdefault("newly_saved", 0)
                 job.update(total=total, updated_at=time.time())
                 offset = int(job["next_offset"])
                 recognized = list(job["recognized_words"])
                 recognized_set = set(recognized)
+                recognized_sources = dict(job["recognized_sources"])
+                source_counts = dict(job["source_counts"])
+                newly_saved = int(job["newly_saved"])
+
+            def record_recognized(word, source):
+                if word not in recognized_set:
+                    recognized.append(word)
+                    recognized_set.add(word)
+                    recognized_sources[word] = source
+                    source_counts[source] = source_counts.get(source, 0) + 1
+
             while offset < total:
                 batch = _page_filtered_combinations_range(
                     symbols, scan_lo, scan_hi, offset, _AMHARIC_RECOGNITION_BATCH_SIZE,
@@ -2005,26 +2148,55 @@ def _run_creative_search_job(job_id, data):
                 if not batch:
                     break
                 amharic_candidates = [word for word in batch if _is_ethiopic_word(word)]
-                stage("Checking all generated combinations with Gemini", offset, total)
-                if amharic_candidates:
-                    valid_batch, _uncertain = _gemini_recognize_amharic_batch(amharic_candidates)
+                dictionary_matches = [
+                    word for word in amharic_candidates
+                    if word_sources.get(word, 0) & dictionary_mask
+                ]
+                dictionary_set = set(dictionary_matches)
+                saved_matches = [
+                    word for word in amharic_candidates
+                    if word not in dictionary_set and word in saved_words
+                ]
+                already_known = dictionary_set | set(saved_matches)
+                unknown_candidates = [word for word in amharic_candidates if word not in already_known]
+                for word in dictionary_matches:
+                    record_recognized(word, "dictionary")
+                for word in saved_matches:
+                    record_recognized(word, "saved")
+                with _CREATIVE_SEARCH_JOBS_LOCK:
+                    job = _CREATIVE_SEARCH_JOBS.get(job_id)
+                    if job is not None:
+                        job.update(recognized_words=recognized, recognized_sources=recognized_sources,
+                                   source_counts=source_counts, newly_saved=newly_saved,
+                                   updated_at=time.time())
+                if unknown_candidates:
+                    stage("Checking combinations not in the dictionary with Gemini", offset, total)
+                    valid_batch, model = _gemini_recognize_amharic_batch(unknown_candidates)
+                    new_words = _save_recognized_amharic_words(valid_batch, model)
+                    newly_saved += len(new_words)
+                    saved_words.update(valid_batch)
                     for word in valid_batch:
-                        if word not in recognized_set:
-                            recognized.append(word)
-                            recognized_set.add(word)
+                        record_recognized(word, "ai")
                 offset += len(batch)
                 with _CREATIVE_SEARCH_JOBS_LOCK:
                     job = _CREATIVE_SEARCH_JOBS.get(job_id)
                     if job is not None:
                         job.update(status="running", done=offset, next_offset=offset,
-                                   recognized_words=recognized, updated_at=time.time())
-                stage("Checking all generated combinations with Gemini", offset, total)
+                                   recognized_words=recognized, recognized_sources=recognized_sources,
+                                   source_counts=source_counts, newly_saved=newly_saved,
+                                   updated_at=time.time())
+                stage("Checking dictionary matches and unknown combinations", offset, total)
             result = {
                 "text": "Meaningful Amharic words found in the generated combinations.",
-                "entries": [{"word": word} for word in recognized],
+                "entries": [{"word": word, "source": recognized_sources.get(word, "saved")}
+                            for word in recognized],
                 "words_used": len(recognized),
                 "candidate_count": total,
                 "scanned_count": offset,
+                "dictionary_count": source_counts.get("dictionary", 0),
+                "saved_count": source_counts.get("saved", 0),
+                "ai_count": source_counts.get("ai", 0),
+                "newly_saved": newly_saved,
                 "complete": True,
                 "mode": "lexical-recognition"
             }
@@ -2065,6 +2237,10 @@ def _run_creative_search_job(job_id, data):
                                        "entries": [{"word": word} for word in recognized],
                                        "words_used": len(recognized), "candidate_count": total,
                                        "scanned_count": done, "complete": False,
+                                       "dictionary_count": job.get("source_counts", {}).get("dictionary", 0),
+                                       "saved_count": job.get("source_counts", {}).get("saved", 0),
+                                       "ai_count": job.get("source_counts", {}).get("ai", 0),
+                                       "newly_saved": job.get("newly_saved", 0),
                                        "mode": "lexical-recognition"},
                                updated_at=time.time())
                 else:
@@ -2259,7 +2435,7 @@ def _gemini_recognize_amharic_batch(candidates):
                 _AMHARIC_RECOGNITION_CACHE.pop(old_key, None)
         cached = _AMHARIC_RECOGNITION_CACHE.get(cache_key)
         if cached:
-            return list(cached[0]), []
+            return list(cached[0]), cached[1]
 
     prompt = (
         "You are an Amharic lexical-recognition assistant. Check each candidate as a word written in Ethiopic script. "
@@ -2277,7 +2453,7 @@ def _gemini_recognize_amharic_batch(candidates):
         },
         "required": ["valid_words"]
     }
-    text, _model = _gemini_write_creative(
+    text, model = _gemini_write_creative(
         prompt, [], generation_config={
             "maxOutputTokens": 1800,
             "temperature": 0,
@@ -2295,8 +2471,8 @@ def _gemini_recognize_amharic_batch(candidates):
     except (json.JSONDecodeError, AttributeError, TypeError, ValueError):
         raise ValueError("Gemini returned an invalid Amharic word-recognition response. Try this page again.") from None
     with _AMHARIC_RECOGNITION_CACHE_LOCK:
-        _AMHARIC_RECOGNITION_CACHE[cache_key] = (tuple(valid_words), tuple(), time.time())
-    return valid_words, []
+        _AMHARIC_RECOGNITION_CACHE[cache_key] = (tuple(valid_words), model, time.time())
+    return valid_words, model
 
 
 def _filtered_combination_count_for_length(symbols, length, first_symbol=None, last_symbol=None):
@@ -2544,7 +2720,7 @@ def dictionary_import():
         return jsonify(error="Choose Amharic or English for this vocabulary file."), 400
     extension = os.path.splitext(uploaded.filename)[1].lower()
     if extension not in ALLOWED_DICTIONARY_EXTENSIONS:
-        return jsonify(error="Supported formats are TXT, CSV, TSV, JSON and XLSX."), 400
+        return jsonify(error="Supported formats are TXT, DIC, WORDS, CSV, TSV, JSON, XLSX, DOC and DOCX."), 400
     safe_name = secure_filename(uploaded.filename)
     if not safe_name:
         return jsonify(error="The uploaded filename is invalid."), 400

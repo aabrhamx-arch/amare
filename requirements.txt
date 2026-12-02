@@ -1,5 +1,7 @@
 Flask>=3.0
 python-docx>=1.1
+pyantiword==0.1.2
+pywin32>=306; platform_system == "Windows"
 reportlab>=4.0
 openpyxl>=3.1
 pyodbc>=5.1
