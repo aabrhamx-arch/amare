@@ -41,9 +41,11 @@
       <label>Emotion / meaning<select id="dictSense"><option value="">Any meaning</option>
         <option>ደስታ</option><option>ሀዘን</option><option>ቁጣ</option><option>ፍርሃት</option><option>መደነቅ</option><option>ጥላቻ</option><option>ቅናት</option><option>አክብሮት</option><option>እፍረት</option><option>ትዕግስት</option><option>ተስፋ መቁረጥ</option><option>እርካታ</option><option>ናፍቆት</option><option>ጥርጣሬ</option><option>ኩራት</option><option>ርህራሄ</option><option>ብቸኝነት</option><option>ጉጉት</option><option>ፍቅር</option><option>መሰላቸት</option><option>ጭንቀት</option><option>መረጋጋት</option><option>መጸጸት</option><option>ምስጋና</option><option>ድንጋጤ</option><option>መተማመን</option><option>ቅሬታ</option><option>መግረም</option><option>መናደድ</option><option>መበሳጨት</option><option>መረበሽ</option><option>መፍራት</option><option>መደሰት</option><option>ማዘን</option><option>መቅናት</option>
       </select></label>
+      <label>Meaning match<select id="dictSenseMethod"><option value="dictionary">Dictionary meaning · fast</option><option value="ai">Gemini meaning analysis · deeper</option></select></label>
       <label>Source<select id="dictSource"><option value="">All sources</option></select></label>
       <label>Include<select id="dictKind"><option value="all">Dictionary + corpus</option><option value="dictionary">Dictionary only</option><option value="corpus">Corpus only</option></select></label>
     </div>
+    <p class="hint">Fast mode checks meaning terms in your dictionary definitions and returns matching headwords only. Gemini mode asks AI to judge each word’s meaning; it can take longer and use API quota. The first fast search may take longer while definitions are indexed; later filters reuse that sense index.</p>
     <div class="actions"><button id="dictFind" class="primary" type="button">Find words</button><button id="dictCopy" type="button" disabled>Copy this page</button><span id="dictStatus" class="hint" role="status"></span></div>
     <div class="actions"><button id="dictPrevious" disabled>Previous</button><span id="dictPageInfo" class="hint"></span><button id="dictNext" disabled>Next</button></div>
     <div id="dictWords" class="combination-grid dictionary-word-grid"></div>
@@ -54,6 +56,6 @@
     <div id="sourceList" class="source-list"></div>
   </section>
 </main>
-<script src="/static/dictionary.js?v=20261204-pages"></script>
+<script src="/static/dictionary.js?v=20261204-dictionary-fast"></script>
 </body>
 </html>

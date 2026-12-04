@@ -143,6 +143,8 @@ _WORD_CACHE = None
 _WORD_CACHE_LOCK = threading.RLock()
 _SENSE_CACHE_SIGNATURE = None
 _SENSE_GLOSSES = {}
+_DICTIONARY_SENSE_MATCH_CACHE = {}
+_DICTIONARY_SENSE_MATCH_LOCK = threading.RLock()
 GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-flash-latest")
 GEMINI_FALLBACK_MODELS = tuple(
     model.strip() for model in os.environ.get("GEMINI_FALLBACK_MODELS", "gemini-3.5-flash-lite").split(",")
@@ -205,6 +207,69 @@ def _normalized_sense(value):
 
 
 _SENSE_DESCRIPTIONS = {_normalized_sense(key): value for key, value in _SENSE_DESCRIPTIONS.items()}
+
+_SENSE_GLOSS_TERMS = {
+    "ደስታ": ("joy", "happiness", "gladness", "delight"),
+    "ሀዘን": ("sadness", "sorrow", "grief", "mourning"),
+    "ቁጣ": ("anger", "rage", "wrath", "angry feeling"),
+    "ፍርሃት": ("fear", "fright", "being afraid", "dread"),
+    "መደነቅ": ("surprise", "astonishment"),
+    "ጥላቻ": ("hatred", "hate", "strong aversion"),
+    "ቅናት": ("jealousy", "envy"),
+    "አክብሮት": ("respect", "esteem", "honor", "reverence"),
+    "እፍረት": ("shame", "embarrassment", "feeling disgraced"),
+    "ትዕግስት": ("patience", "forbearance", "endure calmly"),
+    "ተስፋመቁረጥ": ("despair", "hopelessness", "loss of hope"),
+    "እርካታ": ("satisfaction", "contentment", "fulfillment"),
+    "ናፍቆት": ("longing", "yearning", "nostalgia", "missing someone"),
+    "ጥርጣሬ": ("doubt", "suspicion", "uncertainty"),
+    "ኩራት": ("pride", "self-respect", "conceit"),
+    "ርህራሄ": ("compassion", "sympathy", "empathy", "pity", "mercy"),
+    "ብቸኝነት": ("loneliness", "solitude", "feeling isolated"),
+    "ጉጉት": ("curiosity", "eagerness", "keen interest"),
+    "ፍቅር": ("love", "affection", "fondness", "devotion"),
+    "መሰላቸት": ("boredom", "tediousness", "feeling uninterested"),
+    "ጭንቀት": ("worry", "anxiety", "concern", "uneasiness"),
+    "መረጋጋት": ("calmness", "tranquility", "serenity", "composure"),
+    "መጸጸት": ("regret", "remorse", "repentance"),
+    "ምስጋና": ("gratitude", "thankfulness", "appreciation"),
+    "ድንጋጤ": ("shock", "being startled", "alarm", "dismay"),
+    "መተማመን": ("trust", "confidence", "reliance", "faith"),
+    "ቅሬታ": ("complaint", "grievance", "protest", "dissatisfaction"),
+    "መግረም": ("wonder", "amazement", "marveling"),
+    "መናደድ": ("becoming angry", "irritated", "enraged"),
+    "መበሳጨት": ("frustration", "annoyance", "exasperation", "vexation"),
+    "መረበሽ": ("distress", "agitation", "disturbance", "being upset"),
+    "መፍራት": ("fear", "fearing", "being afraid"),
+    "መደሰት": ("being happy", "joyful", "pleased", "delighted"),
+    "ማዘን": ("feeling sad", "sorrowful", "grieving"),
+    "መቅናት": ("feeling jealous", "envious"),
+}
+_SENSE_GLOSS_TERMS = {_normalized_sense(key): value for key, value in _SENSE_GLOSS_TERMS.items()}
+
+_SENSE_GLOSS_VARIANTS = {
+    "ደስታ": ("happy", "joyful", "glad", "delighted"),
+    "ሀዘን": ("sad", "sorrowful", "grieving"),
+    "ቁጣ": ("angry", "enraged", "irritated", "furious"),
+    "ፍርሃት": ("afraid", "fearful", "scared"),
+    "ጥላቻ": ("hateful", "hating"),
+    "አክብሮት": ("respectful", "respected", "honored"),
+    "እፍረት": ("ashamed", "embarrassed"),
+    "ትዕግስት": ("patient", "enduring"),
+    "እርካታ": ("satisfied", "fulfilled", "content"),
+    "ናፍቆት": ("longing for", "yearning for", "miss someone", "missing someone"),
+    "ርህራሄ": ("compassionate", "sympathetic", "empathetic", "merciful"),
+    "ብቸኝነት": ("lonely", "isolated"),
+    "ጉጉት": ("curious", "eager", "interested"),
+    "ፍቅር": ("loving", "loved", "affectionate", "devoted"),
+    "መሰላቸት": ("bored", "uninterested"),
+    "ጭንቀት": ("worried", "anxious", "concerned"),
+    "መረጋጋት": ("calm", "tranquil", "serene", "composed"),
+    "መጸጸት": ("regretful", "remorseful", "repentant"),
+    "ምስጋና": ("grateful", "thankful", "appreciative"),
+    "መተማመን": ("trusting", "confident", "reliant"),
+}
+_SENSE_GLOSS_VARIANTS = {_normalized_sense(key): value for key, value in _SENSE_GLOSS_VARIANTS.items()}
 
 
 def _inside_project(path):
@@ -421,6 +486,20 @@ def _read_sense_glosses(path):
             finally:
                 wb.close()
             return
+        if ext == ".docx":
+            from docx import Document
+            document = Document(path)
+            for paragraph in document.paragraphs:
+                yield from _sense_glosses_from_row([paragraph.text])
+            for table in document.tables:
+                for row in table.rows:
+                    yield from _sense_glosses_from_row([cell.text for cell in row.cells])
+            return
+        if ext == ".doc":
+            text = _extract_legacy_doc_text(path)
+            for row in csv.reader(text.splitlines(), delimiter="\t"):
+                yield from _sense_glosses_from_row(row)
+            return
         if ext in (".txt", ".dic", ".words", ".tsv", ".csv"):
             delimiter = "," if ext == ".csv" else "\t"
             with open(path, encoding="utf-8-sig", errors="replace", newline="") as f:
@@ -459,7 +538,7 @@ def _load_sense_gloss_cache(progress_callback=None, words=None):
         eligible_files = _sense_gloss_source_files(files)
         for index, (path, _source_id) in enumerate(eligible_files, 1):
             if progress_callback:
-                progress_callback(f"Loading dictionary meanings ({index}/{len(eligible_files)} source files)")
+                progress_callback(f"Indexing dictionary meanings ({index}/{len(eligible_files)} source files)")
             for word, gloss in _read_sense_glosses(path):
                 word = unicodedata.normalize("NFC", word)
                 if word not in target_words:
@@ -474,7 +553,7 @@ def _load_sense_gloss_cache(progress_callback=None, words=None):
 
     glosses = {}
     eligible_files = _sense_gloss_source_files(files)
-    for index, (path, source_id) in enumerate(eligible_files, 1):
+    for index, (path, _source_id) in enumerate(eligible_files, 1):
         if progress_callback:
             progress_callback(f"Loading dictionary meanings ({index}/{len(eligible_files)} source files)")
         for word, gloss in _read_sense_glosses(path):
@@ -1029,6 +1108,8 @@ def _invalidate_word_cache():
     global _WORD_CACHE_SIGNATURE, _WORD_CACHE, _SENSE_CACHE_SIGNATURE, _SENSE_GLOSSES
     _WORD_CACHE_SIGNATURE, _WORD_CACHE = None, None
     _SENSE_CACHE_SIGNATURE, _SENSE_GLOSSES = None, {}
+    with _DICTIONARY_SENSE_MATCH_LOCK:
+        _DICTIONARY_SENSE_MATCH_CACHE.clear()
 
 
 def _make_export_temp(suffix):
@@ -1349,7 +1430,7 @@ def _iter_matching_records(symbols, lo, hi, filters=None, progress_callback=None
                "verified": has_dictionary_source, "kind": kind}
 
 
-def _iter_dictionary_records(data, progress_callback=None):
+def _iter_dictionary_records(data, progress_callback=None, include_sources=True):
     """Yield dictionary/corpus entries using direct word filters, without combination input."""
     filters = _filter_values(data or {})
     language = str((data or {}).get("language", "amharic")).strip().lower()
@@ -1383,7 +1464,7 @@ def _iter_dictionary_records(data, progress_callback=None):
         kind = "dictionary" if has_dictionary_source else "corpus"
         if filters.get("kind") in ("dictionary", "corpus") and filters["kind"] != kind:
             continue
-        sources = _word_source_ids(word_sources, word, source_info)
+        sources = _word_source_ids(word_sources, word, source_info) if include_sources else []
         sources = [source for source in sources
                    if source in info_by_id and allowed_language_mask & source_masks[source]]
         yield {"word": word, "length": len(word), "first_symbol": word[:1],
@@ -1393,29 +1474,118 @@ def _iter_dictionary_records(data, progress_callback=None):
                "verified": has_dictionary_source, "kind": kind}
 
 
+def _attach_dictionary_sources(records, data):
+    """Attach source labels only to visible page rows, avoiding per-word work during scans."""
+    _words, _duplicates, source_info, word_sources = _WORD_CACHE
+    info_by_id = {source["id"]: source for source in source_info}
+    source_masks = _source_mask_for_ids(source_info)
+    language = str((data or {}).get("language", "amharic")).strip().lower()
+    allowed_mask = sum(1 << index for index, source in enumerate(source_info)
+                       if language == "all" or source.get("language") == language)
+    for row in records:
+        sources = _word_source_ids(word_sources, row["word"], source_info)
+        sources = [source for source in sources
+                   if source in info_by_id and allowed_mask & source_masks[source]]
+        row["sources"] = sources
+        row["source_names"] = [info_by_id[source]["name"] for source in sources]
+    return records
+
+
+@lru_cache(maxsize=64)
+def _dictionary_sense_patterns(sense):
+    terms = [*_SENSE_GLOSS_TERMS.get(sense, ()), *_SENSE_GLOSS_VARIANTS.get(sense, ())]
+    return tuple(re.compile(rf"(?<![a-z]){re.escape(term.casefold())}(?![a-z])") for term in terms)
+
+
+def _dictionary_gloss_matches_sense(word, sense, glosses):
+    """Match a target sense against its word or exact English terms in dictionary glosses."""
+    normalized_sense = _normalized_sense(sense)
+    if _normalized_sense(word) == normalized_sense:
+        return True
+    gloss_text = " ; ".join(glosses.get(word, ()))
+    searchable_text = unicodedata.normalize("NFKC", f"{word} ; {gloss_text}").casefold()
+    normalized_gloss = searchable_text
+    if normalized_sense in _normalized_sense(searchable_text):
+        return True
+    return any(pattern.search(normalized_gloss) for pattern in _dictionary_sense_patterns(normalized_sense))
+
+
+def _dictionary_words_matching_sense(sense, progress_callback=None):
+    """Build and reuse a compact set of dictionary words with a direct glossary sense match."""
+    cache_key = (_WORD_CACHE_SIGNATURE, sense)
+    with _DICTIONARY_SENSE_MATCH_LOCK:
+        if cache_key in _DICTIONARY_SENSE_MATCH_CACHE:
+            if progress_callback:
+                progress_callback(None, None, "Using cached meaning matches")
+            return _DICTIONARY_SENSE_MATCH_CACHE[cache_key]
+
+        words, _duplicates, source_info, word_sources = _WORD_CACHE
+        dictionary_mask = sum(1 << index for index, source in enumerate(source_info)
+                              if source.get("kind") == "dictionary")
+        matches = {word for word, source_mask in word_sources.items()
+                   if source_mask & dictionary_mask and _dictionary_gloss_matches_sense(word, sense, {})}
+        eligible_files = _sense_gloss_source_files()
+        for file_index, (path, _source_id) in enumerate(eligible_files, 1):
+            if progress_callback:
+                progress_callback(None, None,
+                                  f"Indexing dictionary meanings ({file_index}/{len(eligible_files)} source files)")
+            for word, gloss in _read_sense_glosses(path):
+                word = unicodedata.normalize("NFC", word)
+                source_mask = word_sources.get(word, 0)
+                if source_mask & dictionary_mask and _dictionary_gloss_matches_sense(
+                        word, sense, {word: (gloss,)}):
+                    matches.add(word)
+
+        if len(_DICTIONARY_SENSE_MATCH_CACHE) >= 8:
+            _DICTIONARY_SENSE_MATCH_CACHE.pop(next(iter(_DICTIONARY_SENSE_MATCH_CACHE)))
+        result = frozenset(matches)
+        _DICTIONARY_SENSE_MATCH_CACHE[cache_key] = result
+        if progress_callback:
+            progress_callback(None, None, "Meaning matches ready")
+        return result
+
+
 def dictionary_word_page(data, start=0, limit=100, progress_callback=None):
     """Search imported word forms independently of the combination generator."""
     _load_word_cache(progress_callback=progress_callback)
     filters = _filter_values(data or {})
     if filters["sense"]:
-        candidates = []
-        for row in _iter_dictionary_records(data, progress_callback):
-            candidates.append(row)
-            if len(candidates) > GEMINI_SENSE_MAX_WORDS:
-                raise ValueError(
-                    f"Gemini found more than {GEMINI_SENSE_MAX_WORDS:,} candidate words, above the "
-                    f"{GEMINI_SENSE_MAX_WORDS:,} per-search limit. Narrow by word, length, source, "
-                    "starting/ending symbol, or source type."
-                )
-        rows = _gemini_filter_records(candidates, filters["sense"], progress_callback)
-        total = len(rows)
-        page = rows[start:start + limit]
+        sense_method = str((data or {}).get("sense_method", "dictionary")).strip().lower()
+        if sense_method == "dictionary":
+            if filters["kind"] == "corpus":
+                raise ValueError("Fast meaning matching needs dictionary definitions. Choose Dictionary + corpus, Dictionary only, or Gemini analysis.")
+            matched_words = _dictionary_words_matching_sense(filters["sense"], progress_callback)
+            total, page = 0, []
+            for row in _iter_dictionary_records(data, progress_callback, include_sources=False):
+                if row["word"] not in matched_words:
+                    continue
+                if start <= total < start + limit:
+                    page.append(row)
+                total += 1
+            _attach_dictionary_sources(page, data)
+        elif sense_method == "ai":
+            candidates = []
+            for row in _iter_dictionary_records(data, progress_callback, include_sources=False):
+                candidates.append(row)
+                if len(candidates) > GEMINI_SENSE_MAX_WORDS:
+                    raise ValueError(
+                        f"Gemini found more than {GEMINI_SENSE_MAX_WORDS:,} candidate words, above the "
+                        f"{GEMINI_SENSE_MAX_WORDS:,} per-search limit. Narrow by word, length, source, "
+                        "starting/ending symbol, or source type."
+                    )
+            rows = _gemini_filter_records(candidates, filters["sense"], progress_callback)
+            total = len(rows)
+            page = rows[start:start + limit]
+            _attach_dictionary_sources(page, data)
+        else:
+            raise ValueError("Choose dictionary meanings or Gemini meaning analysis.")
     else:
         total, page = 0, []
-        for row in _iter_dictionary_records(data, progress_callback):
+        for row in _iter_dictionary_records(data, progress_callback, include_sources=False):
             if start <= total < start + limit:
                 page.append(row)
             total += 1
+        _attach_dictionary_sources(page, data)
     return {"start": start, "end": start + len(page), "total": total,
             "results": [row["word"] for row in page], "records": page,
             "verified_count": sum(1 for row in page if row["verified"]),
@@ -1678,6 +1848,9 @@ def _expire_stale_meaningful_search(job, now):
 
 def _run_meaningful_search_job(job_id, data):
     is_sense_search = bool(_filter_values(data).get("sense"))
+    uses_ai_sense_search = is_sense_search and (
+        not data.get("dictionary_mode") or str(data.get("sense_method", "dictionary")).lower() == "ai"
+    )
 
     def report(done=None, total=None, stage=None):
         with _MEANINGFUL_SEARCH_JOBS_LOCK:
@@ -1688,9 +1861,12 @@ def _run_meaningful_search_job(job_id, data):
                 job["done"], job["total"] = done, total
             if stage:
                 job["stage"] = stage
-            elif is_sense_search:
+            elif uses_ai_sense_search:
                 job["stage"] = (f"Classifying {done:,} of {total:,} candidate words with Gemini"
                                 if total else "Preparing matching word candidates")
+            elif is_sense_search:
+                job["stage"] = (f"Matching dictionary meanings ({done:,} of {total:,} words)"
+                                 if total else "Preparing dictionary meaning matches")
             else:
                 job["stage"] = (f"Scanning dictionary words ({done:,} of {total:,})"
                                 if total else "Preparing matching word candidates")
@@ -1730,6 +1906,8 @@ def create_meaningful_search_job():
         if data.get("dictionary_mode"):
             if str(data.get("language", "amharic")).lower() not in {"amharic", "english", "all"}:
                 raise ValueError("Choose Amharic, English, or all languages.")
+            if data.get("sense") and str(data.get("sense_method", "dictionary")).lower() not in {"dictionary", "ai"}:
+                raise ValueError("Choose dictionary meanings or Gemini meaning analysis.")
             _filter_values(data)
         else:
             symbols, _, lo, hi = config(data)
@@ -1753,7 +1931,7 @@ def create_meaningful_search_job():
                 return jsonify(job_id=active_job["id"], status=active_job["status"], resumed=True), 202
             active_sense_job = next((job for job in active_jobs if job.get("has_sense")), None)
             if is_sense_search and active_sense_job is not None:
-                return jsonify(error="A sense classification is already running. Retry the same filters to resume it, or wait for it to finish."), 429
+                return jsonify(error="A meaning filter search is already running. Retry the same filters to resume it, or wait for it to finish."), 429
             if len(active_jobs) >= _MAX_ACTIVE_MEANINGFUL_SEARCHES:
                 return jsonify(error="Two dictionary word searches are already running. Wait for one to finish, then retry your filters."), 429
             job_id = uuid.uuid4().hex
@@ -1785,7 +1963,7 @@ def meaningful_search_job_status(job_id):
     with _MEANINGFUL_SEARCH_JOBS_LOCK:
         job = _MEANINGFUL_SEARCH_JOBS.get(job_id)
         if job is None:
-            return jsonify(error="The Gemini search job was not found. It may have expired or the app restarted."), 404
+            return jsonify(error="The dictionary search job was not found. It may have expired or the app restarted."), 404
         _expire_stale_meaningful_search(job, time.time())
         return jsonify(_meaningful_search_job_view(job))
 

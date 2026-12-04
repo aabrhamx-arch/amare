@@ -10,7 +10,7 @@ async function post(url,data){return readJson(await fetch(url,{method:'POST',hea
 function dictionaryFilters(){return {
   dictionary_mode:true,search:$('dictSearch').value.trim(),language:$('dictLanguage').value,
   word_length:$('dictLength').value.trim(),first_symbol:$('dictStarts').value.trim(),last_symbol:$('dictEnds').value.trim(),
-  sense:$('dictSense').value,source:$('dictSource').value,word_kind:$('dictKind').value,
+  sense:$('dictSense').value,sense_method:$('dictSenseMethod').value,source:$('dictSource').value,word_kind:$('dictKind').value,
 };}
 function renderDictionaryWords(records){
   const grid=$('dictWords'),fragment=document.createDocumentFragment();currentWords=records.map(row=>row.word);
@@ -36,7 +36,9 @@ async function runDictionarySearch(start=0){
     $('dictionaryCount').textContent=`${currentTotal.toLocaleString()} matches`;
     $('dictPageInfo').textContent=currentTotal?`Showing ${(result.start+1).toLocaleString()}–${result.end.toLocaleString()} of ${currentTotal.toLocaleString()} words.`:'No words matched. Try a shorter search or remove a filter.';
     $('dictPrevious').disabled=currentStart===0;$('dictNext').disabled=!result.has_more;
-    $('dictStatus').textContent=$('dictSense').value?'Meaning matches classified by Gemini.':'Matching dictionary forms.';
+    $('dictStatus').textContent=$('dictSense').value
+      ?($('dictSenseMethod').value==='ai'?'Meaning matches classified by Gemini.':'Fast matches from dictionary meaning terms.')
+      :'Matching dictionary forms.';
     await refreshSources();
   }catch(error){$('dictStatus').textContent=error.message;$('dictPageInfo').textContent='';$('dictWords').replaceChildren();$('dictCopy').disabled=true;}
   finally{button.disabled=false;}
@@ -82,5 +84,10 @@ $('dictCopy').onclick=async()=>{
   catch{$('dictStatus').textContent='Could not access the clipboard. Select and copy the words manually.';}
 };
 $('dictSearch').addEventListener('keydown',event=>{if(event.key==='Enter')runDictionarySearch(0);});
-$('dictSense').addEventListener('change',()=>{$('dictStatus').textContent=$('dictSense').value?'Meaning filter selected. Gemini will classify matching dictionary entries when you click Find words.':'';});
+$('dictSense').addEventListener('change',()=>{$('dictStatus').textContent=$('dictSense').value
+  ?($('dictSenseMethod').value==='ai'?'Gemini will analyze matching words when you click Find words.':'Dictionary-definition matching is selected; Gemini is not needed.')
+  :'';});
+$('dictSenseMethod').addEventListener('change',()=>{$('dictStatus').textContent=$('dictSense').value
+  ?($('dictSenseMethod').value==='ai'?'Gemini will analyze dictionary meanings and may use API quota.':'Fast dictionary-definition matching is selected; Gemini is not needed.')
+  :'';});
 refreshSources();

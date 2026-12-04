@@ -160,3 +160,5 @@ restart the export from the same filters.
 ## Site pages
 
 The site has four linked pages: `/` for the combination generator, `/dictionary` for importing and filtering dictionary words, `/meaningful-words` for recognition scans and filtering or downloading saved words, and `/chat` for AI writing and conversation.
+
+The dictionary page's default sense filter searches dictionary definition terms locally and caches gloss lookups during the server session. Select Gemini meaning analysis for a deeper AI judgment when needed; that mode uses Gemini quota and may take longer.
