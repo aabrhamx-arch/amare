@@ -36,6 +36,17 @@ Sources included in the downloader
   https://github.com/admas-net/dictionaries
   https://github.com/admas-net/dictionaries/blob/master/LICENSE
 
+Additional bundled open source
+-------------------------------
+* Shega and AKOFADA, DFS Glossary — Amharic & Afaan Oromoo, version 1.0 (2026).
+  This adapted Amharic subset contains 87 expert-reviewed digital financial
+  services terms, with English terms and definitions to support meaning search.
+  It is a specialized glossary, not a general-purpose dictionary. The included
+  README and LICENSE retain the required CC BY 4.0 attribution and adaptation
+  notes. Source and dataset details:
+  https://huggingface.co/datasets/shega-insight/dfs-glossary
+  https://digitalfinance.shega.co/data
+
 Sources that require permission or are not currently offered as a public data file
 ----------------------------------------------------------------------------------
 * University of Gondar ADLIS: its site advertises a dictionary with 50,000+
