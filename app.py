@@ -1349,6 +1349,80 @@ def _iter_matching_records(symbols, lo, hi, filters=None, progress_callback=None
                "verified": has_dictionary_source, "kind": kind}
 
 
+def _iter_dictionary_records(data, progress_callback=None):
+    """Yield dictionary/corpus entries using direct word filters, without combination input."""
+    filters = _filter_values(data or {})
+    language = str((data or {}).get("language", "amharic")).strip().lower()
+    if language not in {"amharic", "english", "all"}:
+        raise ValueError("Choose Amharic, English, or all languages.")
+    words, _duplicates, source_info, word_sources = _WORD_CACHE
+    info_by_id = {source["id"]: source for source in source_info}
+    source_masks = _source_mask_for_ids(source_info)
+    selected_source_mask = source_masks.get(filters.get("source", ""), 0)
+    allowed_language_mask = sum(1 << index for index, source in enumerate(source_info)
+                                if language == "all" or source.get("language") == language)
+    dictionary_mask = sum(1 << index for index, source in enumerate(source_info)
+                          if source.get("kind") == "dictionary")
+    for index, word in enumerate(words, 1):
+        if progress_callback and index % 25000 == 0:
+            progress_callback(index, len(words))
+        source_mask = word_sources.get(word, 0) & allowed_language_mask
+        if not source_mask:
+            continue
+        if filters.get("length") and str(len(word)) != filters["length"]:
+            continue
+        if filters.get("search") and filters["search"] not in word.casefold():
+            continue
+        if filters.get("first_symbol") and filters["first_symbol"] != word[:1]:
+            continue
+        if filters.get("last_symbol") and filters["last_symbol"] != word[-1:]:
+            continue
+        if filters.get("source") and not source_mask & selected_source_mask:
+            continue
+        has_dictionary_source = bool(source_mask & dictionary_mask)
+        kind = "dictionary" if has_dictionary_source else "corpus"
+        if filters.get("kind") in ("dictionary", "corpus") and filters["kind"] != kind:
+            continue
+        sources = _word_source_ids(word_sources, word, source_info)
+        sources = [source for source in sources
+                   if source in info_by_id and allowed_language_mask & source_masks[source]]
+        yield {"word": word, "length": len(word), "first_symbol": word[:1],
+               "last_symbol": word[-1:], "sources": sources,
+               "source_names": [info_by_id[source]["name"] for source in sources],
+               "verification": "Dictionary source" if has_dictionary_source else "Corpus only",
+               "verified": has_dictionary_source, "kind": kind}
+
+
+def dictionary_word_page(data, start=0, limit=100, progress_callback=None):
+    """Search imported word forms independently of the combination generator."""
+    _load_word_cache(progress_callback=progress_callback)
+    filters = _filter_values(data or {})
+    if filters["sense"]:
+        candidates = []
+        for row in _iter_dictionary_records(data, progress_callback):
+            candidates.append(row)
+            if len(candidates) > GEMINI_SENSE_MAX_WORDS:
+                raise ValueError(
+                    f"Gemini found more than {GEMINI_SENSE_MAX_WORDS:,} candidate words, above the "
+                    f"{GEMINI_SENSE_MAX_WORDS:,} per-search limit. Narrow by word, length, source, "
+                    "starting/ending symbol, or source type."
+                )
+        rows = _gemini_filter_records(candidates, filters["sense"], progress_callback)
+        total = len(rows)
+        page = rows[start:start + limit]
+    else:
+        total, page = 0, []
+        for row in _iter_dictionary_records(data, progress_callback):
+            if start <= total < start + limit:
+                page.append(row)
+            total += 1
+    return {"start": start, "end": start + len(page), "total": total,
+            "results": [row["word"] for row in page], "records": page,
+            "verified_count": sum(1 for row in page if row["verified"]),
+            "corpus_count": sum(1 for row in page if not row["verified"]),
+            "has_more": start + len(page) < total}
+
+
 def meaningful_records(data, symbols, lo, hi, progress_callback=None):
     """Return matching candidates; API paging uses meaningful_page to bound memory."""
     _load_word_cache(progress_callback=progress_callback)
@@ -1415,6 +1489,17 @@ def home():
     return render_template("index.html")
 
 
+@app.get("/dictionary")
+def dictionary_page():
+    return render_template("dictionary.html")
+
+
+@app.get("/chat")
+def chat_page():
+    return render_template("chat.html")
+
+
+@app.get("/meaningful-words")
 @app.get("/saved-words")
 def saved_words_page():
     return render_template("saved_words.html")
@@ -1616,10 +1701,13 @@ def _run_meaningful_search_job(job_id, data):
             job = _MEANINGFUL_SEARCH_JOBS.get(job_id)
             if job is not None:
                 job.update(status="running", stage="Loading dictionary words", updated_at=time.time())
-        symbols, _, lo, hi = config(data)
         start = max(0, int(data.get("start", 0)))
         limit = max(1, min(MAX_PAGE, int(data.get("limit", 100))))
-        result = meaningful_page(data, symbols, lo, hi, start, limit, progress_callback=report)
+        if data.get("dictionary_mode"):
+            result = dictionary_word_page(data, start, limit, progress_callback=report)
+        else:
+            symbols, _, lo, hi = config(data)
+            result = meaningful_page(data, symbols, lo, hi, start, limit, progress_callback=report)
         with _MEANINGFUL_SEARCH_JOBS_LOCK:
             job = _MEANINGFUL_SEARCH_JOBS.get(job_id)
             if job is not None:
@@ -1637,7 +1725,14 @@ def _run_meaningful_search_job(job_id, data):
 def create_meaningful_search_job():
     try:
         data = request.get_json(force=True)
-        symbols, _, lo, hi = config(data)
+        if not isinstance(data, dict):
+            raise ValueError("The dictionary search must be a JSON object.")
+        if data.get("dictionary_mode"):
+            if str(data.get("language", "amharic")).lower() not in {"amharic", "english", "all"}:
+                raise ValueError("Choose Amharic, English, or all languages.")
+            _filter_values(data)
+        else:
+            symbols, _, lo, hi = config(data)
         start = int(data.get("start", 0))
         limit = int(data.get("limit", 100))
         if start < 0 or not 1 <= limit <= MAX_PAGE:
@@ -1664,7 +1759,8 @@ def create_meaningful_search_job():
             job_id = uuid.uuid4().hex
             _MEANINGFUL_SEARCH_JOBS[job_id] = {
                 "id": job_id, "status": "queued", "done": 0, "total": 0,
-                "stage": "Preparing matching word candidates", "error": None,
+                "stage": "Preparing dictionary matches" if data.get("dictionary_mode") else "Preparing matching word candidates",
+                "error": None,
                 "result": None, "query_signature": signature, "has_sense": is_sense_search,
                 "updated_at": now
             }

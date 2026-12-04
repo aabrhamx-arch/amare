@@ -5,14 +5,19 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Alphabet Combination Generator</title>
   <link rel="stylesheet" href="/static/style.css?v=20261204-source-choice">
+  <link rel="stylesheet" href="/static/site.css?v=20261204-pages">
 </head>
-<body>
+<body class="generator-page">
 <main>
-  <header>
-    <div class="logo">A↔Z</div>
-    <div><h1>Alphabet Combination Generator</h1><p>Explore ordered combinations and AI-recognized Amharic words.</p></div>
-    <a class="page-link" href="/saved-words">Saved AI words</a>
+  <header class="site-header">
+    <a class="site-brand" href="/"><span class="logo">A↔Z</span><span><b>Amare</b><small>Amharic language studio</small></span></a>
+    <nav class="main-nav" aria-label="Main navigation">
+      <a class="active" aria-current="page" href="/">Generator</a><a href="/dictionary">Dictionary</a>
+      <a href="/meaningful-words">Meaningful words</a><a href="/chat">AI chat</a>
+    </nav>
   </header>
+
+  <section class="page-intro"><span class="eyebrow">WORD LAB</span><h1>Build and explore Amharic words</h1><p>Enter Fidel symbols, explore combinations, and open the other tools from the navigation above.</p></section>
 
   <section class="panel">
     <h2>1 · Enter your alphabet</h2>
@@ -65,6 +70,7 @@
       <progress id="localScanProgress" max="100" value="0" hidden></progress>
       <p id="localScanExportStatus" class="hint" role="status"></p>
     </div>
+    <div class="recognition-tools">
     <div class="fields recognition-options">
       <label>Meaningful-word source<select id="recognitionSource">
         <option value="both" selected>Dictionary + AI (recommended)</option>
@@ -95,6 +101,7 @@
         <button id="downloadRecognized" disabled>Download all recognized words</button>
       </div>
       <p class="hint">The download contains all words found in this scan in one file, not only the visible results page. The result list contains only exact Ethiopic-script candidates classified as meaningful Amharic words. AI recognition can make mistakes.</p>
+    </div>
     </div>
     <div class="exportbar">
       <strong>Download generated combinations as a table</strong>
@@ -173,7 +180,7 @@
     </div>
   </section>
 
-  <section class="panel">
+  <section class="panel creative-panel">
     <h2>3 · Amharic AI poetry and creative writing</h2>
     <p class="hint">Gemini writes directly from your request; it does not search dictionaries or use dictionary definitions. Ask for a poem, song, story, or chat answer in Amharic or English. Choose <b>Word list</b> to ask AI for Amharic words about a topic, optionally with a sense and word length. Word lists contain Amharic words only, without definitions. Chat history is saved in this browser.</p>
     <div class="fields">
@@ -193,8 +200,8 @@
     <div class="actions"><button id="creativeSend" class="primary" type="button">Write my poem</button><span id="creativeStatus" class="hint" role="status"></span></div>
   </section>
 
-  <footer>Order matters: መቸ and ቸመ are different. No supplied symbol can be reused within one result. Gemini recognizes combinations in the selected length range and writes directly from your prompt.</footer>
+  <footer>Order matters: መቸ and ቸመ are different. No supplied symbol can be reused within one result.</footer>
 </main>
-<script src="/static/app.js?v=20261204-source-choice"></script>
+<script src="/static/app.js?v=20261204-navigation"></script>
 </body>
 </html>

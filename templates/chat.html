@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AI Chat · Amare</title>
+  <link rel="stylesheet" href="/static/style.css?v=20261204-source-choice">
+  <link rel="stylesheet" href="/static/site.css?v=20261204-pages">
+</head>
+<body class="chat-page">
+<main>
+  <header class="site-header">
+    <a class="site-brand" href="/"><span class="logo">A↔Z</span><span><b>Amare</b><small>Amharic language studio</small></span></a>
+    <nav class="main-nav" aria-label="Main navigation">
+      <a href="/">Generator</a><a href="/dictionary">Dictionary</a>
+      <a href="/meaningful-words">Meaningful words</a><a class="active" aria-current="page" href="/chat">AI chat</a>
+    </nav>
+  </header>
+  <section class="chat-workspace">
+    <div class="chat-topbar">
+      <div><span class="eyebrow">AMARE ASSISTANT</span><h1>AI chat</h1><p>Ask in Amharic or English. Request a poem, a story, or words about a meaning.</p></div>
+      <div class="chat-settings">
+        <label>Language<select id="chatLanguage"><option value="amharic">Amharic</option><option value="english">English</option><option value="both">Bilingual</option></select></label>
+        <label>Mode<select id="chatMode"><option value="chat">Chat</option><option value="poem">Poem</option><option value="song">Song</option><option value="story">Story</option><option value="love-letter">Love letter</option><option value="words">Word list</option></select></label>
+        <button id="chatClear" type="button">New chat</button>
+      </div>
+    </div>
+    <div class="chat-suggestions" aria-label="Try asking">
+      <button type="button" data-prompt="Write a beautiful Amharic poem about love.">Write a love poem</button>
+      <button type="button" data-prompt="Find Amharic words about sadness.">Find sadness words</button>
+      <button type="button" data-prompt="Tell me a short story in Amharic.">Tell a story</button>
+    </div>
+    <div id="chatTranscript" class="chat-transcript" aria-live="polite">
+      <div id="chatWelcome" class="chat-welcome"><div class="assistant-avatar">A</div><div><h2>How can I help?</h2><p>Ask for an Amharic poem, explore a word, or start a conversation.</p></div></div>
+    </div>
+    <div class="chat-composer-wrap">
+      <div class="chat-composer">
+        <textarea id="chatPrompt" rows="1" maxlength="2000" placeholder="Message Amare…"></textarea>
+        <button id="chatSend" class="chat-send" type="button" aria-label="Send message" title="Send message">↑</button>
+      </div>
+      <p id="chatStatus" class="hint" role="status">AI responses may contain mistakes. Your chat history is saved in this browser.</p>
+    </div>
+  </section>
+</main>
+<script src="/static/chat.js?v=20261204-pages"></script>
+</body>
+</html>

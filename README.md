@@ -92,7 +92,7 @@ store this lexicon in `data/gemini_sense_cache.sqlite3`; Render stores it in the
 Neon PostgreSQL database when `DATABASE_URL` is configured.
 
 The generated-combination recognizer can also be set to dictionary-only (no
-Gemini) or AI-only. Open `/saved-words` to search saved AI-recognized words by
+Gemini) or AI-only. Open `/meaningful-words` to search saved AI-recognized words by
 text, length, first symbol, and last symbol, and download all current matches as
 a UTF-8 text file. The dictionary import form accepts TXT, DIC, WORDS, CSV,
 TSV, JSON, XLSX, DOC, and DOCX vocabulary sources.
@@ -155,3 +155,8 @@ Completed files and job status are kept in the project's `exports/` directory
 until download; old job files are cleaned up when another export is started. If
 the app stops during an export, the page reports the interruption and you can
 restart the export from the same filters.
+
+
+## Site pages
+
+The site has four linked pages: `/` for the combination generator, `/dictionary` for importing and filtering dictionary words, `/meaningful-words` for recognition scans and filtering or downloading saved words, and `/chat` for AI writing and conversation.

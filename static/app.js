@@ -65,6 +65,7 @@ function markConfigurationChanged(){
 
 async function runAnalysis(){
   const result=await post("/api/analyze",payload()); analyzed=true; generatedTotal=result.total;
+  try{localStorage.setItem("amareLastAlphabet",$("alphabet").value);localStorage.setItem("amareLastMin",String($("min").value));localStorage.setItem("amareLastMax",String($("max").value));}catch{}
   $("status").textContent=`${result.unique_count} unique symbols (${result.duplicates_removed} duplicate inputs removed)`;
   $("counts").textContent=result.counts.map(item=>`${item.length} symbols: ${item.count.toLocaleString()} results`).join("\n")+
     `\nTOTAL: ${result.total.toLocaleString()} combinations, lengths ${result.min_length}–${result.max_length}.`;

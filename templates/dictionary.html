@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Dictionary · Amare</title>
+  <link rel="stylesheet" href="/static/style.css?v=20261204-source-choice">
+  <link rel="stylesheet" href="/static/site.css?v=20261204-pages">
+</head>
+<body class="dictionary-page">
+<main>
+  <header class="site-header">
+    <a class="site-brand" href="/"><span class="logo">A↔Z</span><span><b>Amare</b><small>Amharic language studio</small></span></a>
+    <nav class="main-nav" aria-label="Main navigation">
+      <a href="/">Generator</a><a class="active" aria-current="page" href="/dictionary">Dictionary</a>
+      <a href="/meaningful-words">Meaningful words</a><a href="/chat">AI chat</a>
+    </nav>
+  </header>
+  <section class="page-intro"><span class="eyebrow">YOUR WORD SOURCES</span><h1>Dictionary</h1><p>Import word lists, browse your sources, and filter words by spelling or meaning.</p></section>
+
+  <section class="panel">
+    <div class="section-heading"><div><span class="step-label">01 · ADD WORDS</span><h2>Add a dictionary file</h2></div><span class="pill">Amharic + English</span></div>
+    <p class="hint">Supported files: TXT, DIC, WORDS, CSV, TSV, JSON, XLSX, DOC, and DOCX. For Word documents, use one headword per line or table cell to avoid pulling words from definitions.</p>
+    <div class="fields">
+      <label>Source type<select id="dictionaryKind"><option value="dictionary">Dictionary headwords</option><option value="corpus">Corpus word forms</option></select></label>
+      <label>Language<select id="dictionaryLanguage"><option value="amharic">Amharic</option><option value="english">English</option></select></label>
+      <label class="file-field">Choose file<input id="dictionaryFile" type="file" accept=".txt,.dic,.words,.csv,.tsv,.json,.xlsx,.doc,.docx"></label>
+      <button id="dictionaryImport" class="primary" type="button">Import file</button>
+    </div>
+    <p id="sourceStatus" class="hint" role="status"></p>
+  </section>
+
+  <section class="panel">
+    <div class="section-heading"><div><span class="step-label">02 · BROWSE</span><h2>Find dictionary words</h2></div><span id="dictionaryCount" class="pill">Ready when you are</span></div>
+    <div class="fields filter-fields">
+      <label>Search word<input id="dictSearch" type="search" placeholder="Type a word or part of it"></label>
+      <label>Language<select id="dictLanguage"><option value="amharic">Amharic</option><option value="english">English</option><option value="all">Both</option></select></label>
+      <label>Word length<input id="dictLength" type="number" min="1" max="500" placeholder="Any length"></label>
+      <label>Starts with<input id="dictStarts" type="text" maxlength="1" placeholder="Any first symbol"></label>
+      <label>Ends with<input id="dictEnds" type="text" maxlength="1" placeholder="Any last symbol"></label>
+      <label>Emotion / meaning<select id="dictSense"><option value="">Any meaning</option>
+        <option>ደስታ</option><option>ሀዘን</option><option>ቁጣ</option><option>ፍርሃት</option><option>መደነቅ</option><option>ጥላቻ</option><option>ቅናት</option><option>አክብሮት</option><option>እፍረት</option><option>ትዕግስት</option><option>ተስፋ መቁረጥ</option><option>እርካታ</option><option>ናፍቆት</option><option>ጥርጣሬ</option><option>ኩራት</option><option>ርህራሄ</option><option>ብቸኝነት</option><option>ጉጉት</option><option>ፍቅር</option><option>መሰላቸት</option><option>ጭንቀት</option><option>መረጋጋት</option><option>መጸጸት</option><option>ምስጋና</option><option>ድንጋጤ</option><option>መተማመን</option><option>ቅሬታ</option><option>መግረም</option><option>መናደድ</option><option>መበሳጨት</option><option>መረበሽ</option><option>መፍራት</option><option>መደሰት</option><option>ማዘን</option><option>መቅናት</option>
+      </select></label>
+      <label>Source<select id="dictSource"><option value="">All sources</option></select></label>
+      <label>Include<select id="dictKind"><option value="all">Dictionary + corpus</option><option value="dictionary">Dictionary only</option><option value="corpus">Corpus only</option></select></label>
+    </div>
+    <div class="actions"><button id="dictFind" class="primary" type="button">Find words</button><button id="dictCopy" type="button" disabled>Copy this page</button><span id="dictStatus" class="hint" role="status"></span></div>
+    <div class="actions"><button id="dictPrevious" disabled>Previous</button><span id="dictPageInfo" class="hint"></span><button id="dictNext" disabled>Next</button></div>
+    <div id="dictWords" class="combination-grid dictionary-word-grid"></div>
+  </section>
+
+  <section class="panel">
+    <div class="section-heading"><div><span class="step-label">03 · SOURCES</span><h2>Imported files</h2></div><span id="sourceCount" class="pill"></span></div>
+    <div id="sourceList" class="source-list"></div>
+  </section>
+</main>
+<script src="/static/dictionary.js?v=20261204-pages"></script>
+</body>
+</html>
