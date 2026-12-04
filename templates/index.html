@@ -4,13 +4,14 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Alphabet Combination Generator</title>
-  <link rel="stylesheet" href="/static/style.css?v=20261201-recognize-all">
+  <link rel="stylesheet" href="/static/style.css?v=20261204-source-choice">
 </head>
 <body>
 <main>
   <header>
     <div class="logo">A↔Z</div>
     <div><h1>Alphabet Combination Generator</h1><p>Explore ordered combinations and AI-recognized Amharic words.</p></div>
+    <a class="page-link" href="/saved-words">Saved AI words</a>
   </header>
 
   <section class="panel">
@@ -64,12 +65,19 @@
       <progress id="localScanProgress" max="100" value="0" hidden></progress>
       <p id="localScanExportStatus" class="hint" role="status"></p>
     </div>
+    <div class="fields recognition-options">
+      <label>Meaningful-word source<select id="recognitionSource">
+        <option value="both" selected>Dictionary + AI (recommended)</option>
+        <option value="dictionary">Dictionary only (no Gemini)</option>
+        <option value="ai">AI only (reuse saved words)</option>
+      </select></label>
+    </div>
     <div class="actions">
-      <button id="recognizeGenerated" class="primary" disabled>Recognize meaningful words</button>
+      <button id="recognizeGenerated" class="primary" disabled>Find meaningful words</button>
       <button id="copyRecognized" disabled>Copy recognized words</button>
       <span id="recognitionStatus" class="hint" role="status"></span>
     </div>
-    <p class="hint">The app first checks each combination against imported Amharic dictionaries and words saved from earlier AI scans. Dictionary matches are accepted locally; Gemini checks only unknown combinations. New AI-recognized words are saved for later scans. Large scans can pause when Gemini quota is reached; click again later to resume. Results contain Amharic words only, without definitions.</p>
+    <p class="hint">Choose dictionary only for exact imported-word matches without Gemini, AI only to classify combinations and reuse the saved AI word list, or both to check the dictionary first and ask Gemini about unknown combinations. New AI-recognized words are saved for later scans and appear on the Saved AI words page. AI scans can pause when quota is reached. Results contain Amharic words only.</p>
     <div id="recognizedResults" hidden>
       <h3>Meaningful Amharic words</h3>
       <div id="recognizedWords" class="combination-grid"></div>
@@ -102,8 +110,8 @@
   </section>
 
   <section class="panel dictionary-tools-panel">
-    <h2>3 · Discover meaningful dictionary words</h2>
-    <p class="hint">Filter imported Amharic or English headwords by alphabet, length, source, and sense. Click tiles to select verified dictionary words for the AI writer; hover a tile to see its source.</p>
+    <h2>3 · Dictionary word filter</h2>
+    <p class="hint">Add dictionary files and filter their Amharic or English word forms by alphabet, length, source, and sense. Dictionary-only recognition uses exact Amharic headword matches and does not call Gemini.</p>
     <div class="exportbar">
       <strong>Add a dictionary or word-list file</strong>
       <p class="hint">Import Amharic or English headwords from TXT, DIC, WORDS, CSV, TSV, JSON, XLSX, DOC or DOCX. For Word documents, extracted text is searched for word forms, so use one headword per line or table cell to avoid importing words from definitions.</p>
@@ -187,6 +195,6 @@
 
   <footer>Order matters: መቸ and ቸመ are different. No supplied symbol can be reused within one result. Gemini recognizes combinations in the selected length range and writes directly from your prompt.</footer>
 </main>
-<script src="/static/app.js?v=20261202-ai-dictionary-memory"></script>
+<script src="/static/app.js?v=20261204-source-choice"></script>
 </body>
 </html>

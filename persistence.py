@@ -116,14 +116,46 @@ def write_classifications(model, sense, values):
             )
 
 
-def read_recognized_amharic_words():
+def read_recognized_amharic_words_page(search="", word_length=None, starts_with="", ends_with="", start=0, limit=100):
     if not postgres_enabled():
-        return []
+        return 0, []
     ensure_schema()
+    clauses, values = [], []
+    if search:
+        clauses.append("POSITION(%s IN word) > 0")
+        values.append(search)
+    if word_length is not None:
+        clauses.append("CHAR_LENGTH(word) = %s")
+        values.append(int(word_length))
+    if starts_with:
+        clauses.append("LEFT(word, 1) = %s")
+        values.append(starts_with)
+    if ends_with:
+        clauses.append("RIGHT(word, 1) = %s")
+        values.append(ends_with)
+    where = " WHERE " + " AND ".join(clauses) if clauses else ""
     with _connect() as connection:
         with connection.cursor() as cursor:
-            cursor.execute("SELECT word FROM amare_recognized_amharic_words")
-            return [row[0] for row in cursor.fetchall()]
+            cursor.execute("SELECT COUNT(*) FROM amare_recognized_amharic_words" + where, values)
+            total = int(cursor.fetchone()[0])
+            cursor.execute(
+                "SELECT word FROM amare_recognized_amharic_words" + where +
+                " ORDER BY word OFFSET %s LIMIT %s", [*values, max(0, int(start)), max(1, int(limit))],
+            )
+            return total, [row[0] for row in cursor.fetchall()]
+
+
+def read_recognized_amharic_words(search="", word_length=None, starts_with="", ends_with=""):
+    words = []
+    offset = 0
+    while True:
+        total, page = read_recognized_amharic_words_page(
+            search, word_length, starts_with, ends_with, offset, 1000
+        )
+        words.extend(page)
+        offset += len(page)
+        if not page or offset >= total:
+            return words
 
 
 def write_recognized_amharic_words(words, model):

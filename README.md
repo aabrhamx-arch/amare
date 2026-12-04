@@ -91,6 +91,12 @@ Future scans reuse those accepted words without another Gemini call. Local runs
 store this lexicon in `data/gemini_sense_cache.sqlite3`; Render stores it in the
 Neon PostgreSQL database when `DATABASE_URL` is configured.
 
+The generated-combination recognizer can also be set to dictionary-only (no
+Gemini) or AI-only. Open `/saved-words` to search saved AI-recognized words by
+text, length, first symbol, and last symbol, and download all current matches as
+a UTF-8 text file. The dictionary import form accepts TXT, DIC, WORDS, CSV,
+TSV, JSON, XLSX, DOC, and DOCX vocabulary sources.
+
 ### Render persistence with Neon
 
 For Render, set `DATABASE_URL` to the Neon PostgreSQL connection string, and set

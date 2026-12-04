@@ -239,13 +239,14 @@ async function recognizeAllGenerated(){
   if(!total){$("recognitionStatus").textContent="Calculate combinations first, then select a word length if needed.";return;}
   const button=$("recognizeGenerated");button.disabled=true;$("copyRecognized").disabled=true;$("downloadRecognized").disabled=true;
   clearRecognitionOutput();
-  const lockedControls=["alphabet","min","max","glength","analyze"].map(id=>$(id));
+  const lockedControls=["alphabet","min","max","glength","recognitionSource","analyze"].map(id=>$(id));
   const previousStates=lockedControls.map(control=>control.disabled);
   lockedControls.forEach(control=>control.disabled=true);
   $("recognitionStatus").textContent=`Starting recognition across ${recognitionCountText(total)} combinations…`;
   try{
     const started=await post("/api/creative/write",{
       ...payload(),generated_length:$("glength").value,content_type:"recognize",language:"amharic",scope:"all",
+      recognition_source:$("recognitionSource").value,
       prompt:"Recognize meaningful Amharic words from all generated combinations.",history:[]
     });
     if(!started.job_id)throw Error("The meaningful-word recognition job could not be started.");
@@ -269,9 +270,10 @@ async function recognizeAllGenerated(){
     const scanned=Number(result.scanned_count)||0,totalScanned=Number(result.candidate_count)||total;
     const sourceSummary=`Dictionary: ${recognitionCountText(result.dictionary_count||0)}; previously saved: ${recognitionCountText(result.saved_count||0)}; Gemini: ${recognitionCountText(result.ai_count||0)}.`;
     const savedSummary=` Saved ${recognitionCountText(result.newly_saved||0)} new AI words for future scans.`;
+    const recognitionMode=$("recognitionSource").selectedOptions[0].textContent;
     $("recognitionStatus").textContent=pausedMessage
-      ?`Scan paused after ${recognitionCountText(scanned)} of ${recognitionCountText(totalScanned)} combinations. Found ${recognizedWordResults.length.toLocaleString()} meaningful Amharic words so far. ${sourceSummary}${savedSummary} ${pausedMessage}`
-      :`Checked ${recognitionCountText(totalScanned)} generated combinations and found ${recognizedWordResults.length.toLocaleString()} meaningful Amharic words. ${sourceSummary}${savedSummary}`;
+      ?`${recognitionMode}: scan paused after ${recognitionCountText(scanned)} of ${recognitionCountText(totalScanned)} combinations. Found ${recognizedWordResults.length.toLocaleString()} meaningful Amharic words so far. ${sourceSummary}${savedSummary} ${pausedMessage}`
+      :`${recognitionMode}: checked ${recognitionCountText(totalScanned)} combinations and found ${recognizedWordResults.length.toLocaleString()} meaningful Amharic words. ${sourceSummary}${savedSummary}`;
   }catch(error){$("recognitionStatus").textContent=error.message;}
   finally{lockedControls.forEach((control,index)=>control.disabled=previousStates[index]);button.disabled=!analyzed||recognitionUniverseTotal()<=0n;}
 }

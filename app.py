@@ -12,7 +12,8 @@ from flask import Response, stream_with_context
 from persistence import (
     list_dictionary_sources, materialize_dictionary_source, object_storage_enabled,
     postgres_enabled, read_classifications, remove_dictionary_source,
-    read_recognized_amharic_words, reserve_daily_request, store_dictionary_source,
+    read_recognized_amharic_words, read_recognized_amharic_words_page,
+    reserve_daily_request, store_dictionary_source,
     write_classifications, write_recognized_amharic_words,
 )
 
@@ -1148,6 +1149,51 @@ def _save_recognized_amharic_words(words, model):
     return new_words
 
 
+def _saved_amharic_words_query(search="", word_length=None, starts_with="", ends_with="", start=0, limit=100):
+    """Read a filtered page of AI-recognized Amharic words from the active database."""
+    search = str(search or "").strip()[:100]
+    starts_with = unicodedata.normalize("NFC", str(starts_with or "").strip())[:1]
+    ends_with = unicodedata.normalize("NFC", str(ends_with or "").strip())[:1]
+    if word_length in (None, ""):
+        word_length = None
+    else:
+        word_length = int(word_length)
+        if word_length < 1 or word_length > 500:
+            raise ValueError("Choose a word length from 1 to 500 symbols.")
+    start = max(0, min(int(start), 2_000_000_000))
+    limit = max(1, min(int(limit), 500))
+    if postgres_enabled():
+        total, words = read_recognized_amharic_words_page(
+            search, word_length, starts_with, ends_with, start, limit
+        )
+    else:
+        if os.path.islink(GEMINI_SENSE_CACHE_PATH) or not _inside_project(GEMINI_SENSE_CACHE_PATH):
+            raise RuntimeError("The saved Amharic word store must remain inside the project folder.")
+        os.makedirs(os.path.dirname(GEMINI_SENSE_CACHE_PATH), exist_ok=True)
+        clauses, params = [], []
+        if search:
+            clauses.append("instr(word, ?) > 0")
+            params.append(search)
+        if word_length is not None:
+            clauses.append("length(word) = ?")
+            params.append(word_length)
+        if starts_with:
+            clauses.append("substr(word, 1, 1) = ?")
+            params.append(starts_with)
+        if ends_with:
+            clauses.append("substr(word, -1, 1) = ?")
+            params.append(ends_with)
+        where = " WHERE " + " AND ".join(clauses) if clauses else ""
+        with sqlite3.connect(GEMINI_SENSE_CACHE_PATH, timeout=30) as db:
+            db.execute("CREATE TABLE IF NOT EXISTS recognized_amharic_words (word TEXT PRIMARY KEY, model TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)")
+            total = int(db.execute("SELECT COUNT(*) FROM recognized_amharic_words" + where, params).fetchone()[0])
+            words = [row[0] for row in db.execute(
+                "SELECT word FROM recognized_amharic_words" + where + " ORDER BY word LIMIT ? OFFSET ?",
+                [*params, limit, start],
+            )]
+    return total, words, start, limit
+
+
 def _save_export_job(job):
     if not _inside_project(EXPORT_JOBS_DIR):
         raise ValueError("The export job folder must remain inside the project folder.")
@@ -1367,6 +1413,55 @@ def meaningful_words(data, symbols, lo, hi):
 @app.get("/")
 def home():
     return render_template("index.html")
+
+
+@app.get("/saved-words")
+def saved_words_page():
+    return render_template("saved_words.html")
+
+
+@app.get("/api/saved-amharic-words")
+def saved_amharic_words_page():
+    try:
+        total, words, start, limit = _saved_amharic_words_query(
+            search=request.args.get("search", ""),
+            word_length=request.args.get("word_length", ""),
+            starts_with=request.args.get("starts_with", ""),
+            ends_with=request.args.get("ends_with", ""),
+            start=request.args.get("start", 0),
+            limit=request.args.get("limit", 100),
+        )
+        return jsonify(total=total, start=start, end=start + len(words), words=words,
+                       has_more=start + len(words) < total)
+    except Exception as exc:
+        return jsonify(error=str(exc)), 400
+
+
+@app.get("/api/saved-amharic-words/download")
+def download_saved_amharic_words():
+    try:
+        filters = {
+            "search": request.args.get("search", ""),
+            "word_length": request.args.get("word_length", ""),
+            "starts_with": request.args.get("starts_with", ""),
+            "ends_with": request.args.get("ends_with", ""),
+        }
+        words, offset = [], 0
+        while True:
+            total, page, _start, _limit = _saved_amharic_words_query(
+                **filters, start=offset, limit=500
+            )
+            words.extend(page)
+            offset += len(page)
+            if not page or offset >= total:
+                break
+        content = "\ufeff" + "\n".join(words)
+        return Response(
+            content, mimetype="text/plain; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="saved_amharic_words_{len(words)}.txt' },
+        )
+    except Exception as exc:
+        return jsonify(error=str(exc)), 400
 
 @app.post("/api/analyze")
 def analyze():
@@ -2105,13 +2200,20 @@ def _run_creative_search_job(job_id, data):
         if is_word_list:
             output_language = "amharic"
         if is_word_recognition:
+            recognition_source = str(data.get("recognition_source", "both")).strip().lower()
+            if recognition_source not in {"dictionary", "ai", "both"}:
+                raise ValueError("Choose dictionary-only, AI-only, or dictionary and AI recognition.")
             symbols, scan_lo, scan_hi, first_symbol, last_symbol, total = _recognition_plan_from_request(data)
-            stage("Loading saved Amharic words for reuse", 0, total)
-            saved_words = _load_saved_amharic_words(refresh=True)
-            stage("Loading Amharic dictionary words", 0, total)
-            _words, _duplicates, source_info, word_sources = _load_word_cache(
-                progress_callback=lambda _done, _total, message: stage(message, 0, total)
-            )
+            saved_words = set()
+            if recognition_source in {"ai", "both"}:
+                stage("Loading saved AI words for reuse", 0, total)
+                saved_words = _load_saved_amharic_words(refresh=True)
+            source_info, word_sources = [], {}
+            if recognition_source in {"dictionary", "both"}:
+                stage("Loading Amharic dictionary words", 0, total)
+                _words, _duplicates, source_info, word_sources = _load_word_cache(
+                    progress_callback=lambda _done, _total, message: stage(message, 0, total)
+                )
             dictionary_mask = sum(
                 1 << index for index, source in enumerate(source_info)
                 if source.get("kind") == "dictionary" and source.get("language") == "amharic"
@@ -2158,7 +2260,10 @@ def _run_creative_search_job(job_id, data):
                     if word not in dictionary_set and word in saved_words
                 ]
                 already_known = dictionary_set | set(saved_matches)
-                unknown_candidates = [word for word in amharic_candidates if word not in already_known]
+                unknown_candidates = (
+                    [word for word in amharic_candidates if word not in already_known]
+                    if recognition_source in {"ai", "both"} else []
+                )
                 for word in dictionary_matches:
                     record_recognized(word, "dictionary")
                 for word in saved_matches:
@@ -2170,7 +2275,7 @@ def _run_creative_search_job(job_id, data):
                                    source_counts=source_counts, newly_saved=newly_saved,
                                    updated_at=time.time())
                 if unknown_candidates:
-                    stage("Checking combinations not in the dictionary with Gemini", offset, total)
+                    stage("Checking unknown combinations with Gemini", offset, total)
                     valid_batch, model = _gemini_recognize_amharic_batch(unknown_candidates)
                     new_words = _save_recognized_amharic_words(valid_batch, model)
                     newly_saved += len(new_words)
@@ -2185,7 +2290,9 @@ def _run_creative_search_job(job_id, data):
                                    recognized_words=recognized, recognized_sources=recognized_sources,
                                    source_counts=source_counts, newly_saved=newly_saved,
                                    updated_at=time.time())
-                stage("Checking dictionary matches and unknown combinations", offset, total)
+                stage("Checking dictionary matches and unknown combinations" if recognition_source == "both"
+                      else "Checking dictionary matches" if recognition_source == "dictionary"
+                      else "Checking saved words and unknown combinations", offset, total)
             result = {
                 "text": "Meaningful Amharic words found in the generated combinations.",
                 "entries": [{"word": word, "source": recognized_sources.get(word, "saved")}
@@ -2197,6 +2304,7 @@ def _run_creative_search_job(job_id, data):
                 "saved_count": source_counts.get("saved", 0),
                 "ai_count": source_counts.get("ai", 0),
                 "newly_saved": newly_saved,
+                "recognition_source": recognition_source,
                 "complete": True,
                 "mode": "lexical-recognition"
             }
@@ -2673,6 +2781,8 @@ def creative_write():
             raise ValueError("Choose Amharic, English, or bilingual writing.")
         if content_type == "recognize":
             _recognition_plan_from_request(data)
+            if str(data.get("recognition_source", "both")).strip().lower() not in {"dictionary", "ai", "both"}:
+                raise ValueError("Choose dictionary-only, AI-only, or dictionary and AI recognition.")
         return _start_creative_search_job(data)
     except Exception as exc:
         return jsonify(error=str(exc)), 400

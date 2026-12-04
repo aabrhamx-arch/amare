@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Saved AI Amharic Words</title>
+  <link rel="stylesheet" href="/static/style.css?v=20261204-source-choice">
+</head>
+<body>
+<main>
+  <header>
+    <div class="logo">A↔Z</div>
+    <div><h1>Saved AI Amharic Words</h1><p>Browse and reuse meaningful words recognized in earlier scans.</p></div>
+    <a class="page-link" href="/">Back to generator</a>
+  </header>
+  <section class="panel">
+    <h2>Saved meaningful words</h2>
+    <p class="hint">AI-recognized words are stored on the server database: Neon when configured, or local SQLite during local development. Filter this saved list and download every matching word as a UTF-8 text file.</p>
+    <div class="fields filter-fields saved-word-filters">
+      <label>Contains<input id="savedSearch" type="search" placeholder="Search a word"></label>
+      <label>Word length<input id="savedLength" type="number" min="1" max="500" placeholder="Any length"></label>
+      <label>Starts with<input id="savedStarts" type="text" maxlength="1" placeholder="Any first symbol"></label>
+      <label>Ends with<input id="savedEnds" type="text" maxlength="1" placeholder="Any last symbol"></label>
+      <label>Words per page<select id="savedLimit"><option>50</option><option selected>100</option><option>250</option><option>500</option></select></label>
+    </div>
+    <div class="actions">
+      <button id="savedFind" class="primary" type="button">Find saved words</button>
+      <button id="savedClear" type="button">Clear filters</button>
+      <span id="savedStatus" class="hint" role="status"></span>
+    </div>
+    <div class="actions">
+      <button id="savedPrevious" type="button" disabled>Previous</button>
+      <span id="savedPageInfo" class="hint"></span>
+      <button id="savedNext" type="button" disabled>Next</button>
+      <button id="savedDownload" type="button">Download all matching words (.txt)</button>
+    </div>
+    <div id="savedWordGrid" class="combination-grid saved-word-grid"></div>
+  </section>
+</main>
+<script src="/static/saved_words.js?v=20261204-source-choice"></script>
+</body>
+</html>

@@ -49,4 +49,4 @@ progress{display:block;width:min(100%,520px);height:16px;margin-top:10px;accent-
 #recognizedWords{max-height:560px;overflow:auto;}
 #creativePrompt{min-height:82px;}
 @media(max-width:600px){.source-row{align-items:flex-start}.tablewrap table{min-width:680px}}
-.dictionary-tools-panel{display:none!important}
+.page-link{margin-left:auto;align-self:center;padding:9px 13px;border:1px solid #cbd4e1;border-radius:9px;background:#fff;color:#244783;text-decoration:none;font-weight:650;white-space:nowrap}.saved-word-grid{--combination-columns:6;margin-top:14px}.saved-word-filters input{width:100%;max-width:220px}@media(max-width:600px){header{align-items:flex-start;flex-wrap:wrap}.page-link{margin-left:0}.saved-word-grid{--combination-columns:3}}
