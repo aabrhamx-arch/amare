@@ -53,9 +53,14 @@
 
   <section class="panel">
     <div class="section-heading"><div><span class="step-label">03 · SOURCES</span><h2>Imported files</h2></div><span id="sourceCount" class="pill"></span></div>
+    <div class="fields source-download-controls">
+      <label>Download format<select id="sourceDownloadFormat"><option value="txt">Text (.txt)</option><option value="csv">CSV (.csv)</option></select></label>
+      <a id="downloadAllDictionaryWords" class="primary-link" href="/api/dictionary/download?format=txt">Download all dictionary words</a>
+    </div>
+    <p class="hint">TXT downloads contain one unique headword per line. CSV downloads include the language and headword. Use “Download words” beside a source for just that file; the main button combines all dictionary sources.</p>
     <div id="sourceList" class="source-list"></div>
   </section>
 </main>
-<script src="/static/dictionary.js?v=20261204-dictionary-fast"></script>
+<script src="/static/dictionary.js?v=20261205-dictionary-download"></script>
 </body>
 </html>

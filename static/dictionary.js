@@ -7,6 +7,10 @@ async function readJson(response){
   const result=await response.json();if(!response.ok)throw Error(result.error||`Request failed (HTTP ${response.status}).`);return result;
 }
 async function post(url,data){return readJson(await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}));}
+function dictionaryDownloadUrl(format,source=''){
+  const query=new URLSearchParams({format});if(source)query.set('source',source);
+  return `/api/dictionary/download?${query.toString()}`;
+}
 function dictionaryFilters(){return {
   dictionary_mode:true,search:$('dictSearch').value.trim(),language:$('dictLanguage').value,
   word_length:$('dictLength').value.trim(),first_symbol:$('dictStarts').value.trim(),last_symbol:$('dictEnds').value.trim(),
@@ -56,11 +60,14 @@ async function refreshSources(){
       const details=document.createElement('div'),name=document.createElement('strong'),meta=document.createElement('span');
       name.textContent=source.name;meta.textContent=`${source.kind==='dictionary'?'Dictionary':'Corpus'} · ${source.language}${source.words==null?'':' · '+source.words.toLocaleString()+' words'}`;
       details.append(name,meta);row.append(details);
+      const actions=document.createElement('div');actions.className='source-actions';
+      const download=document.createElement('a');download.className='small-button source-download';download.textContent='Download words';download.href=dictionaryDownloadUrl($('sourceDownloadFormat').value,source.id);actions.append(download);
       if(source.removable){const remove=document.createElement('button');remove.type='button';remove.className='small-button';remove.textContent='Remove';remove.onclick=async()=>{
         remove.disabled=true;
         try{const result=await readJson(await fetch('/api/dictionary/source',{method:'DELETE',headers:{'Content-Type':'application/json'},body:JSON.stringify({source:source.id})}));$('sourceStatus').textContent=result.message;await refreshSources();}
         catch(error){$('sourceStatus').textContent=error.message;remove.disabled=false;}
-      };row.append(remove);}
+      };actions.append(remove);}
+      row.append(actions);
       list.append(row);
     });
   }catch(error){$('sourceStatus').textContent=error.message;}
@@ -83,6 +90,13 @@ $('dictCopy').onclick=async()=>{
   try{await navigator.clipboard.writeText(currentWords.join('\n'));$('dictStatus').textContent=`Copied ${currentWords.length.toLocaleString()} words.`;}
   catch{$('dictStatus').textContent='Could not access the clipboard. Select and copy the words manually.';}
 };
+$('sourceDownloadFormat').addEventListener('change',()=>{
+  $('downloadAllDictionaryWords').href=dictionaryDownloadUrl($('sourceDownloadFormat').value);
+  document.querySelectorAll('.source-download').forEach(link=>{
+    const url=new URL(link.href,window.location.origin),source=url.searchParams.get('source');
+    link.href=dictionaryDownloadUrl($('sourceDownloadFormat').value,source);
+  });
+});
 $('dictSearch').addEventListener('keydown',event=>{if(event.key==='Enter')runDictionarySearch(0);});
 $('dictSense').addEventListener('change',()=>{$('dictStatus').textContent=$('dictSense').value
   ?($('dictSenseMethod').value==='ai'?'Gemini will analyze matching words when you click Find words.':'Dictionary-definition matching is selected; Gemini is not needed.')

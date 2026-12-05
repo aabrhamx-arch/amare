@@ -26,6 +26,11 @@
 .source-list{display:grid;gap:7px;margin-top:12px;}
 .source-row{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:10px 12px;background:#f8fafc;border:1px solid #e5eaf1;border-radius:10px;}
 .source-row>div{display:grid;gap:2px;min-width:0;overflow-wrap:anywhere;}
+.source-actions{display:flex;align-items:center;gap:8px;flex:none;}
+.source-actions button{flex:none;padding:6px 10px;font-size:12px;color:#8c2b2b;}
+.source-download{display:inline-flex;align-items:center;min-height:34px;padding:5px 9px;border:1px solid #d5deeb;border-radius:8px;background:#fff;text-decoration:none;color:#315493;white-space:nowrap;}
+.primary-link{display:inline-flex;align-items:center;min-height:42px;padding:9px 15px;border:1px solid #31579f;border-radius:9px;background:linear-gradient(135deg,#3e67b5,#294b89);color:#fff;text-decoration:none;font-weight:700;}
+.primary-link:hover{filter:brightness(1.06);}
 .source-row button{flex:none;padding:6px 10px;font-size:12px;color:#8c2b2b;}
 #dictionaryFile{display:block;max-width:320px;margin-top:5px;}
 .exportbar .hint{margin-top:8px;}
@@ -48,5 +53,5 @@ progress{display:block;width:min(100%,520px);height:16px;margin-top:10px;accent-
 .word-list-pager{display:flex;gap:9px;flex-wrap:wrap;}
 #recognizedWords{max-height:560px;overflow:auto;}
 #creativePrompt{min-height:82px;}
-@media(max-width:600px){.source-row{align-items:flex-start}.tablewrap table{min-width:680px}}
+@media(max-width:600px){.source-row{align-items:flex-start;flex-wrap:wrap}.source-actions{width:100%;justify-content:flex-start}.tablewrap table{min-width:680px}}
 .page-link{margin-left:auto;align-self:center;padding:9px 13px;border:1px solid #cbd4e1;border-radius:9px;background:#fff;color:#244783;text-decoration:none;font-weight:650;white-space:nowrap}.saved-word-grid{--combination-columns:6;margin-top:14px}.saved-word-filters input{width:100%;max-width:220px}@media(max-width:600px){header{align-items:flex-start;flex-wrap:wrap}.page-link{margin-left:0}.saved-word-grid{--combination-columns:3}}

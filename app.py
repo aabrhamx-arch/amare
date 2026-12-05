@@ -3091,6 +3091,69 @@ def dictionary_sources():
                    duplicates_removed=None, verified_words=None, corpus_words=None)
 
 
+@app.get("/api/dictionary/download")
+def download_dictionary_words():
+    """Stream unique headwords from one source or all dictionary sources as TXT/CSV."""
+    fmt = str(request.args.get("format", "txt")).strip().lower()
+    if fmt not in {"txt", "csv"}:
+        return jsonify(error="Choose TXT or CSV format."), 400
+    selected_id = str(request.args.get("source", "")).strip()
+    try:
+        files = _source_files()
+    except Exception:
+        return jsonify(error="Dictionary sources could not be loaded for download."), 503
+
+    if selected_id:
+        selected = [item for item in files if item[1] == selected_id]
+        if not selected:
+            return jsonify(error="That dictionary source was not found."), 404
+    else:
+        selected = [item for item in files if item[3] == "dictionary"]
+    if not selected:
+        return jsonify(error="There are no dictionary words to download."), 404
+
+    if selected_id:
+        stem = secure_filename(os.path.splitext(os.path.basename(selected[0][2]))[0]) or "dictionary_words"
+    else:
+        stem = "all_dictionary_words"
+    mime = "text/csv; charset=utf-8" if fmt == "csv" else "text/plain; charset=utf-8"
+
+    def generate():
+        seen = set()
+        buffer = StringIO()
+        writer = csv.writer(buffer) if fmt == "csv" else None
+        if writer:
+            writer.writerow(["Language", "Word"])
+            yield b"\xef\xbb\xbf" + buffer.getvalue().encode("utf-8")
+            buffer.seek(0); buffer.truncate(0)
+        else:
+            yield b"\xef\xbb\xbf"
+        emitted = 0
+        for path, source_id, _label, _kind, _removable in selected:
+            language = _source_language(source_id)
+            pattern = ETHIOPIC_RE if language == "amharic" else LATIN_WORD_RE
+            for raw_word in _iter_source_words(path, language):
+                word = unicodedata.normalize("NFC", str(raw_word).strip())
+                if not word or not pattern.fullmatch(word) or word in seen:
+                    continue
+                seen.add(word)
+                if writer:
+                    writer.writerow(["Amharic" if language == "amharic" else "English", word])
+                else:
+                    buffer.write(word + "\n")
+                emitted += 1
+                if emitted % 2000 == 0:
+                    yield buffer.getvalue().encode("utf-8")
+                    buffer.seek(0); buffer.truncate(0)
+        if buffer.tell():
+            yield buffer.getvalue().encode("utf-8")
+
+    filename = f"{stem}_words.{fmt}"
+    return Response(stream_with_context(generate()), mimetype=mime,
+                    headers={"Content-Disposition": f'attachment; filename="{filename}"',
+                             "Cache-Control": "no-store"})
+
+
 @app.post("/api/dictionary/import")
 def dictionary_import():
     uploaded = request.files.get("file")
