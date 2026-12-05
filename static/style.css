@@ -34,6 +34,13 @@
 .primary-link:hover{filter:brightness(1.06);}
 .source-row button{flex:none;padding:6px 10px;font-size:12px;color:#315493;}
 .source-row button.delete-source{color:#8c2b2b;}
+.source-editor-dialog{width:min(860px,calc(100vw - 24px));max-height:90vh;overflow:auto;padding:0;border:1px solid #dbe3ef;border-radius:18px;color:#182238;box-shadow:0 24px 80px #10254840;}
+.source-editor-dialog::backdrop{background:#17243d80;backdrop-filter:blur(3px);}
+.source-editor-content{padding:22px;}
+.source-editor-content .section-heading{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;}
+.source-editor-content .source-editor-notice{margin:12px 0;padding:10px 12px;border:1px solid #f0d9aa;border-radius:10px;background:#fff9ec;color:#725318;}
+#sourceWordsEditor{width:100%;min-height:340px;margin:7px 0 4px;font:14px/1.65 ui-monospace,Consolas,monospace;white-space:pre;}
+#sourceWordsEditor:disabled{background:#f6f8fb;color:#66748a;}
 #dictionaryFile{display:block;max-width:320px;margin-top:5px;}
 .exportbar .hint{margin-top:8px;}
 progress{display:block;width:min(100%,520px);height:16px;margin-top:10px;accent-color:#244783;}
@@ -55,5 +62,5 @@ progress{display:block;width:min(100%,520px);height:16px;margin-top:10px;accent-
 .word-list-pager{display:flex;gap:9px;flex-wrap:wrap;}
 #recognizedWords{max-height:560px;overflow:auto;}
 #creativePrompt{min-height:82px;}
-@media(max-width:600px){.source-row{align-items:flex-start;flex-wrap:wrap}.source-actions{width:100%;justify-content:flex-start;flex-wrap:wrap}.tablewrap table{min-width:680px}}
+@media(max-width:600px){.source-row{align-items:flex-start;flex-wrap:wrap}.source-actions{width:100%;justify-content:flex-start;flex-wrap:wrap}.source-editor-content{padding:15px}.source-editor-dialog{max-height:94vh}#sourceWordsEditor{min-height:55vh}.tablewrap table{min-width:680px}}
 .page-link{margin-left:auto;align-self:center;padding:9px 13px;border:1px solid #cbd4e1;border-radius:9px;background:#fff;color:#244783;text-decoration:none;font-weight:650;white-space:nowrap}.saved-word-grid{--combination-columns:6;margin-top:14px}.saved-word-filters input{width:100%;max-width:220px}@media(max-width:600px){header{align-items:flex-start;flex-wrap:wrap}.page-link{margin-left:0}.saved-word-grid{--combination-columns:3}}

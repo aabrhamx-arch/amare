@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Dictionary · Amare</title>
-  <link rel="stylesheet" href="/static/style.css?v=20261204-source-choice">
+  <link rel="stylesheet" href="/static/style.css?v=20261205-web-editor">
   <link rel="stylesheet" href="/static/site.css?v=20261204-pages">
 </head>
 <body class="dictionary-page">
@@ -57,10 +57,23 @@
       <label>Download format<select id="sourceDownloadFormat"><option value="txt">Text (.txt)</option><option value="csv">CSV (.csv)</option></select></label>
       <a id="downloadAllDictionaryWords" class="primary-link" href="/api/dictionary/download?format=txt">Download all dictionary words</a>
     </div>
-    <p class="hint">TXT downloads contain one unique headword per line. CSV downloads include the language and headword. Open shows the original source file. Edit / replace uploads your edited file in the same format; Delete removes user-added sources. Built-in sources stay protected.</p>
+    <p class="hint">Open a source to view its extracted words and count. User-imported sources can be edited here; built-in and very large sources are read-only. Saving keeps the word list and replaces definitions or formatting, so download the original first if you want to keep it. Delete removes user-added sources.</p>
     <div id="sourceList" class="source-list"></div>
   </section>
+  <dialog id="sourceEditorDialog" class="source-editor-dialog" aria-labelledby="sourceEditorTitle">
+    <div class="source-editor-content">
+      <div class="section-heading"><div><span class="step-label">SOURCE WORDS</span><h2 id="sourceEditorTitle">Open dictionary source</h2></div><button id="sourceEditorClose" type="button">Close</button></div>
+      <p id="sourceEditorMeta" class="hint" role="status">Loading source words…</p>
+      <a id="sourceEditorOriginal" class="small-button source-download" href="#" download>Download original</a>
+      <p id="sourceEditorNotice" class="hint source-editor-notice">Edit one word per line. Saving converts this source to a headword-only list and removes definitions and document formatting.</p>
+      <label for="sourceWordsEditor">Words</label>
+      <textarea id="sourceWordsEditor" rows="18" spellcheck="false" disabled></textarea>
+      <p id="sourceWordsCount" class="hint" role="status">Word count: —</p>
+      <p id="sourceEditorStatus" class="hint" role="status"></p>
+      <div class="actions"><button id="sourceEditorSave" class="primary" type="button" disabled>Save edited words</button></div>
+    </div>
+  </dialog>
 </main>
-<script src="/static/dictionary.js?v=20261205-source-actions"></script>
+<script src="/static/dictionary.js?v=20261205-web-editor"></script>
 </body>
 </html>

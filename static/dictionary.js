@@ -11,7 +11,43 @@ function dictionaryDownloadUrl(format,source=''){
   const query=new URLSearchParams({format});if(source)query.set('source',source);
   return `/api/dictionary/download?${query.toString()}`;
 }
-function dictionarySourceUrl(source){return `/api/dictionary/source/open?${new URLSearchParams({source}).toString()}`;}
+function dictionarySourceUrl(source,download=false){
+  const query=new URLSearchParams({source});if(download)query.set('download','1');
+  return `/api/dictionary/source/open?${query.toString()}`;
+}
+let activeEditorSource=null;
+function updateSourceEditorCount(){
+  const words=$('sourceWordsEditor').value.split(/\s+/).map(word=>word.trim().normalize('NFC')).filter(Boolean);
+  $('sourceWordsCount').textContent=`Word count: ${new Set(words).size.toLocaleString()}`;
+}
+async function openSourceEditor(source){
+  activeEditorSource=source;
+  $('sourceEditorTitle').textContent=source.name;
+  $('sourceEditorMeta').textContent='Loading words…';
+  $('sourceEditorStatus').textContent='';
+  $('sourceWordsEditor').value='';$('sourceWordsEditor').disabled=true;
+  $('sourceWordsCount').textContent='Word count: —';$('sourceEditorSave').disabled=true;
+  $('sourceEditorOriginal').href=dictionarySourceUrl(source.id,true);
+  $('sourceEditorOriginal').hidden=false;
+  $('sourceEditorNotice').hidden=true;$('sourceEditorSave').hidden=true;
+  const dialog=$('sourceEditorDialog');if(!dialog.open)dialog.showModal();
+  try{
+    const result=await readJson(await fetch(`/api/dictionary/source/words?${new URLSearchParams({source:source.id})}`));
+    $('sourceEditorMeta').textContent=`${result.language} · ${result.kind} · ${Number(result.word_count).toLocaleString()} unique words`;
+    if(Array.isArray(result.words))$('sourceWordsEditor').value=result.words.join('\n');
+    $('sourceWordsCount').textContent=`Word count: ${Number(result.word_count).toLocaleString()}`;
+    $('sourceWordsEditor').disabled=!result.can_edit;
+    $('sourceEditorSave').hidden=!result.can_edit;
+    $('sourceEditorNotice').hidden=!result.can_edit;
+    $('sourceEditorSave').disabled=!result.can_edit;
+    if(!result.can_edit){
+      $('sourceEditorStatus').textContent=Number(result.word_count)>Number(result.editor_limit)
+        ?`This source is too large for in-page editing (limit ${Number(result.editor_limit).toLocaleString()}). Use Download words or Replace file.`
+        :source.removable?'This source format can be viewed here but not edited in-page. Use Replace file to edit it.':'Built-in sources are read-only.';
+    }
+    if(Array.isArray(result.words))updateSourceEditorCount();
+  }catch(error){$('sourceEditorMeta').textContent='Could not open this source.';$('sourceEditorStatus').textContent=error.message;}
+}
 function dictionaryFilters(){return {
   dictionary_mode:true,search:$('dictSearch').value.trim(),language:$('dictLanguage').value,
   word_length:$('dictLength').value.trim(),first_symbol:$('dictStarts').value.trim(),last_symbol:$('dictEnds').value.trim(),
@@ -62,10 +98,10 @@ async function refreshSources(){
       name.textContent=source.name;meta.textContent=`${source.kind==='dictionary'?'Dictionary':'Corpus'} · ${source.language}${source.words==null?'':' · '+source.words.toLocaleString()+' words'}`;
       details.append(name,meta);row.append(details);
       const actions=document.createElement('div');actions.className='source-actions';
-      const open=document.createElement('a');open.className='small-button source-download';open.textContent='Open';open.href=dictionarySourceUrl(source.id);open.target='_blank';open.rel='noopener';actions.append(open);
+      const open=document.createElement('button');open.type='button';open.className='small-button open-source';open.textContent='Open';open.onclick=()=>openSourceEditor(source);actions.append(open);
       const download=document.createElement('a');download.className='small-button source-download';download.textContent='Download words';download.href=dictionaryDownloadUrl($('sourceDownloadFormat').value,source.id);actions.append(download);
       if(source.removable){
-        const edit=document.createElement('button');edit.type='button';edit.className='small-button edit-source';edit.textContent='Edit / replace';
+        const edit=document.createElement('button');edit.type='button';edit.className='small-button edit-source';edit.textContent='Replace file';
         const replacement=document.createElement('input');replacement.type='file';replacement.hidden=true;
         const extension=source.name.match(/\.[^.]+$/)?.[0]||'';replacement.accept=extension;
         replacement.onchange=async()=>{
@@ -114,6 +150,20 @@ $('sourceDownloadFormat').addEventListener('change',()=>{
     link.href=dictionaryDownloadUrl($('sourceDownloadFormat').value,source);
   });
 });
+$('sourceEditorClose').onclick=()=>$('sourceEditorDialog').close();
+$('sourceWordsEditor').addEventListener('input',updateSourceEditorCount);
+$('sourceEditorSave').onclick=async()=>{
+  if(!activeEditorSource)return;
+  if(!window.confirm('Saving replaces this source with a word-only list. Definitions and document formatting will be removed. Download the original first if you need to keep it. Continue?'))return;
+  const button=$('sourceEditorSave');button.disabled=true;$('sourceEditorStatus').textContent='Saving edited word list…';
+  try{
+    const result=await post('/api/dictionary/source/words',{source:activeEditorSource.id,words:$('sourceWordsEditor').value});
+    $('sourceEditorStatus').textContent=result.message;$('sourceEditorMeta').textContent=`${activeEditorSource.language} · ${activeEditorSource.kind} · ${Number(result.word_count).toLocaleString()} unique words`;
+    $('sourceWordsCount').textContent=`Word count: ${Number(result.word_count).toLocaleString()}`;
+    await refreshSources();
+  }catch(error){$('sourceEditorStatus').textContent=error.message;}
+  finally{button.disabled=false;}
+};
 $('dictSearch').addEventListener('keydown',event=>{if(event.key==='Enter')runDictionarySearch(0);});
 $('dictSense').addEventListener('change',()=>{$('dictStatus').textContent=$('dictSense').value
   ?($('dictSenseMethod').value==='ai'?'Gemini will analyze matching words when you click Find words.':'Dictionary-definition matching is selected; Gemini is not needed.')

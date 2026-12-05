@@ -22,6 +22,7 @@ app = Flask(__name__)
 MAX_PAGE = 500
 app.config["MAX_CONTENT_LENGTH"] = 100 * 1024 * 1024
 ALLOWED_DICTIONARY_EXTENSIONS = {".txt", ".dic", ".words", ".csv", ".tsv", ".json", ".xlsx", ".doc", ".docx"}
+MAX_BROWSER_EDIT_WORDS = 100_000
 
 
 @app.errorhandler(413)
@@ -3169,10 +3170,144 @@ def dictionary_open_source():
     path, _source_id, label, _kind, _removable = source
     if not os.path.isfile(path):
         return jsonify(error="That dictionary source file is missing."), 404
-    response = send_file(path, as_attachment=False, download_name=os.path.basename(label), max_age=0)
+    response = send_file(path, as_attachment=request.args.get("download") == "1",
+                         download_name=os.path.basename(label), max_age=0)
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Cache-Control"] = "no-store"
     return response
+
+
+@app.get("/api/dictionary/source/words")
+def dictionary_source_words():
+    source_id = str(request.args.get("source", "")).strip()
+    if not source_id:
+        return jsonify(error="Choose a dictionary source to open."), 400
+    try:
+        source = next((item for item in _source_files() if item[1] == source_id), None)
+        if source is None:
+            return jsonify(error="That dictionary source was not found."), 404
+        path, _source_id, label, kind, removable = source
+        language = _source_language(source_id)
+        pattern = ETHIOPIC_RE if language == "amharic" else LATIN_WORD_RE
+        seen, words = set(), []
+        for raw_word in _iter_source_words(path, language):
+            word = unicodedata.normalize("NFC", str(raw_word).strip())
+            if word and pattern.fullmatch(word) and word not in seen:
+                seen.add(word)
+                if len(seen) <= MAX_BROWSER_EDIT_WORDS:
+                    words.append(word)
+    except Exception as exc:
+        return jsonify(error=f"Could not read that dictionary source: {exc}"), 503
+    within_editor_limit = len(seen) <= MAX_BROWSER_EDIT_WORDS
+    extension = os.path.splitext(label)[1].lower()
+    can_edit = bool(removable and within_editor_limit and extension != ".doc")
+    return jsonify(source=label, language=language, kind=kind, word_count=len(seen),
+                   words=words if within_editor_limit else None, can_edit=can_edit,
+                   editor_limit=MAX_BROWSER_EDIT_WORDS)
+
+
+def _write_dictionary_word_list(path, words, extension, language):
+    if extension in {".txt", ".dic", ".words"}:
+        with open(path, "w", encoding="utf-8-sig", newline="") as output:
+            output.write("\n".join(words) + "\n")
+    elif extension in {".csv", ".tsv"}:
+        with open(path, "w", encoding="utf-8-sig", newline="") as output:
+            writer = csv.writer(output, delimiter="\t" if extension == ".tsv" else ",")
+            writer.writerows([[word] for word in words])
+    elif extension == ".json":
+        with open(path, "w", encoding="utf-8-sig") as output:
+            json.dump(words if language == "amharic" else [{"word": word} for word in words],
+                      output, ensure_ascii=False, indent=2)
+    elif extension == ".xlsx":
+        from openpyxl import Workbook
+        workbook = Workbook(write_only=True)
+        sheet = workbook.create_sheet("Words")
+        for word in words:
+            sheet.append([word])
+        workbook.save(path)
+    elif extension == ".docx":
+        from docx import Document
+        document = Document()
+        for word in words:
+            document.add_paragraph(word)
+        document.save(path)
+    else:
+        raise ValueError("In-page editing is not available for this file format. Use Replace file instead.")
+
+
+@app.post("/api/dictionary/source/words")
+def dictionary_save_source_words():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify(error="Send the edited words as a JSON object."), 400
+    source_id = str(data.get("source", "")).strip()
+    raw_words = data.get("words")
+    if not source_id.startswith("additional/"):
+        return jsonify(error="Only user-imported sources can be edited."), 400
+    if not isinstance(raw_words, str) or len(raw_words) > 10_000_000:
+        return jsonify(error="The edited word list is invalid or too large."), 400
+    try:
+        source = next((item for item in _source_files() if item[1] == source_id and item[4]), None)
+        if source is None:
+            return jsonify(error="That user-imported source was not found."), 404
+        path, _source_id, label, _kind, _removable = source
+        extension = os.path.splitext(label)[1].lower()
+        if extension == ".doc":
+            return jsonify(error="In-page editing is not available for legacy DOC files. Use Replace file instead."), 400
+        language = _source_language(source_id)
+        pattern = ETHIOPIC_RE if language == "amharic" else LATIN_WORD_RE
+        words = list(dict.fromkeys(
+            word for word in _extract_words(raw_words.splitlines(), language)
+            if pattern.fullmatch(word)
+        ))
+        if not words:
+            return jsonify(error="Enter at least one valid word in the source language."), 400
+        if len(words) > MAX_BROWSER_EDIT_WORDS:
+            return jsonify(error=f"In-page editing supports up to {MAX_BROWSER_EDIT_WORDS:,} unique words per source."), 400
+        try:
+            persistent_storage = object_storage_enabled()
+        except Exception:
+            return jsonify(error="Dictionary storage is unavailable."), 503
+
+        target = None
+        if not persistent_storage:
+            additional_dir = os.path.abspath(os.path.join(SOURCES_DIR, "additional"))
+            target = os.path.abspath(path)
+            try:
+                inside_additional = os.path.normcase(os.path.commonpath([additional_dir, target])) == os.path.normcase(additional_dir)
+            except ValueError:
+                inside_additional = False
+            if (not inside_additional or os.path.islink(additional_dir) or os.path.islink(target)
+                    or not _inside_project(target) or not os.path.isfile(target)):
+                return jsonify(error="The imported source file is not available for editing."), 400
+
+        temp_dir = tempfile.gettempdir() if persistent_storage else os.path.dirname(target)
+        temp_path = None
+        try:
+            fd, temp_path = tempfile.mkstemp(prefix=".words-", suffix=extension, dir=temp_dir)
+            os.close(fd)
+            _write_dictionary_word_list(temp_path, words, extension, language)
+            saved_words = list(dict.fromkeys(_iter_source_words(temp_path, language)))
+            if not saved_words:
+                raise ValueError("The edited source did not contain readable word forms.")
+            if persistent_storage:
+                if not replace_dictionary_source(source_id, temp_path, os.path.getsize(temp_path)):
+                    return jsonify(error="That imported source no longer exists."), 404
+            else:
+                os.replace(temp_path, target)
+                temp_path = None
+        finally:
+            if temp_path and os.path.exists(temp_path):
+                try:
+                    os.unlink(temp_path)
+                except OSError:
+                    pass
+        _invalidate_word_cache()
+        return jsonify(message=f"Saved {len(saved_words):,} unique words.", word_count=len(saved_words))
+    except ValueError as exc:
+        return jsonify(error=str(exc)), 400
+    except Exception as exc:
+        return jsonify(error=str(exc)), 503
 
 
 @app.post("/api/dictionary/source/replace")
