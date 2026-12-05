@@ -286,6 +286,55 @@ def store_dictionary_source(source_id, filename, language, kind, file_path, size
         raise RuntimeError("The dictionary could not be saved to Neon object storage.") from exc
 
 
+def replace_dictionary_source(source_id, file_path, size_bytes):
+    """Replace an imported source blob while keeping its source ID and metadata."""
+    if not postgres_enabled():
+        raise RuntimeError("DATABASE_URL must contain the Neon PostgreSQL connection URL.")
+    client, bucket = _s3_client()
+    ensure_schema()
+    with _connect() as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT object_key, filename FROM amare_dictionary_sources WHERE source_id=%s",
+                (source_id,),
+            )
+            row = cursor.fetchone()
+    if row is None:
+        return False
+    old_object_key, filename = row
+    new_object_key = f"user-sources/{uuid.uuid4().hex}/{filename}"
+    try:
+        client.upload_file(file_path, bucket, new_object_key)
+        with _connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "UPDATE amare_dictionary_sources SET object_key=%s, size_bytes=%s WHERE source_id=%s",
+                    (new_object_key, int(size_bytes), source_id),
+                )
+                if cursor.rowcount != 1:
+                    raise RuntimeError("The imported dictionary source no longer exists.")
+    except Exception as exc:
+        try:
+            client.delete_object(Bucket=bucket, Key=new_object_key)
+        except Exception:
+            pass
+        if isinstance(exc, RuntimeError):
+            raise
+        raise RuntimeError("The edited dictionary could not be saved to Neon object storage.") from exc
+    try:
+        client.delete_object(Bucket=bucket, Key=old_object_key)
+    except Exception:
+        # The database now points to the replacement; a failed old-blob cleanup
+        # should not make the successful edit appear to have failed.
+        pass
+    cache_path = _cached_source_path(source_id, filename)
+    try:
+        os.remove(cache_path)
+    except FileNotFoundError:
+        pass
+    return True
+
+
 def remove_dictionary_source(source_id):
     if not postgres_enabled():
         return False

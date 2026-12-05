@@ -11,6 +11,7 @@ function dictionaryDownloadUrl(format,source=''){
   const query=new URLSearchParams({format});if(source)query.set('source',source);
   return `/api/dictionary/download?${query.toString()}`;
 }
+function dictionarySourceUrl(source){return `/api/dictionary/source/open?${new URLSearchParams({source}).toString()}`;}
 function dictionaryFilters(){return {
   dictionary_mode:true,search:$('dictSearch').value.trim(),language:$('dictLanguage').value,
   word_length:$('dictLength').value.trim(),first_symbol:$('dictStarts').value.trim(),last_symbol:$('dictEnds').value.trim(),
@@ -61,12 +62,28 @@ async function refreshSources(){
       name.textContent=source.name;meta.textContent=`${source.kind==='dictionary'?'Dictionary':'Corpus'} · ${source.language}${source.words==null?'':' · '+source.words.toLocaleString()+' words'}`;
       details.append(name,meta);row.append(details);
       const actions=document.createElement('div');actions.className='source-actions';
+      const open=document.createElement('a');open.className='small-button source-download';open.textContent='Open';open.href=dictionarySourceUrl(source.id);open.target='_blank';open.rel='noopener';actions.append(open);
       const download=document.createElement('a');download.className='small-button source-download';download.textContent='Download words';download.href=dictionaryDownloadUrl($('sourceDownloadFormat').value,source.id);actions.append(download);
-      if(source.removable){const remove=document.createElement('button');remove.type='button';remove.className='small-button';remove.textContent='Remove';remove.onclick=async()=>{
-        remove.disabled=true;
-        try{const result=await readJson(await fetch('/api/dictionary/source',{method:'DELETE',headers:{'Content-Type':'application/json'},body:JSON.stringify({source:source.id})}));$('sourceStatus').textContent=result.message;await refreshSources();}
-        catch(error){$('sourceStatus').textContent=error.message;remove.disabled=false;}
-      };actions.append(remove);}
+      if(source.removable){
+        const edit=document.createElement('button');edit.type='button';edit.className='small-button edit-source';edit.textContent='Edit / replace';
+        const replacement=document.createElement('input');replacement.type='file';replacement.hidden=true;
+        const extension=source.name.match(/\.[^.]+$/)?.[0]||'';replacement.accept=extension;
+        replacement.onchange=async()=>{
+          const file=replacement.files[0];if(!file)return;
+          const form=new FormData();form.append('source',source.id);form.append('file',file);
+          edit.disabled=true;$('sourceStatus').textContent=`Updating ${source.name}…`;
+          try{const result=await readJson(await fetch('/api/dictionary/source/replace',{method:'POST',body:form}));$('sourceStatus').textContent=result.message;await refreshSources();}
+          catch(error){$('sourceStatus').textContent=error.message;}
+          finally{edit.disabled=false;replacement.value='';}
+        };
+        edit.onclick=()=>replacement.click();actions.append(edit,replacement);
+        const remove=document.createElement('button');remove.type='button';remove.className='small-button delete-source';remove.textContent='Delete';remove.onclick=async()=>{
+          if(!window.confirm(`Delete the imported source “${source.name}”?`))return;
+          remove.disabled=true;
+          try{const result=await readJson(await fetch('/api/dictionary/source',{method:'DELETE',headers:{'Content-Type':'application/json'},body:JSON.stringify({source:source.id})}));$('sourceStatus').textContent=result.message;await refreshSources();}
+          catch(error){$('sourceStatus').textContent=error.message;remove.disabled=false;}
+        };actions.append(remove);
+      }
       row.append(actions);
       list.append(row);
     });

@@ -12,6 +12,7 @@ from flask import Response, stream_with_context
 from persistence import (
     list_dictionary_sources, materialize_dictionary_source, object_storage_enabled,
     postgres_enabled, read_classifications, remove_dictionary_source,
+    replace_dictionary_source,
     read_recognized_amharic_words, read_recognized_amharic_words_page,
     reserve_daily_request, store_dictionary_source,
     write_classifications, write_recognized_amharic_words,
@@ -3152,6 +3153,98 @@ def download_dictionary_words():
     return Response(stream_with_context(generate()), mimetype=mime,
                     headers={"Content-Disposition": f'attachment; filename="{filename}"',
                              "Cache-Control": "no-store"})
+
+
+@app.get("/api/dictionary/source/open")
+def dictionary_open_source():
+    source_id = str(request.args.get("source", "")).strip()
+    if not source_id:
+        return jsonify(error="Choose a dictionary source to open."), 400
+    try:
+        source = next((item for item in _source_files() if item[1] == source_id), None)
+    except Exception:
+        return jsonify(error="The dictionary source could not be opened."), 503
+    if source is None:
+        return jsonify(error="That dictionary source was not found."), 404
+    path, _source_id, label, _kind, _removable = source
+    if not os.path.isfile(path):
+        return jsonify(error="That dictionary source file is missing."), 404
+    response = send_file(path, as_attachment=False, download_name=os.path.basename(label), max_age=0)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@app.post("/api/dictionary/source/replace")
+def dictionary_replace_source():
+    source_id = str(request.form.get("source", "")).strip()
+    uploaded = request.files.get("file")
+    if not source_id.startswith("additional/"):
+        return jsonify(error="Only user-imported sources can be edited."), 400
+    if uploaded is None or not uploaded.filename:
+        return jsonify(error="Choose the edited source file."), 400
+    try:
+        files = _source_files()
+        source = next((item for item in files if item[1] == source_id and item[4]), None)
+    except Exception:
+        return jsonify(error="The imported dictionary could not be loaded for editing."), 503
+    if source is None:
+        return jsonify(error="That user-imported source was not found."), 404
+    path, _source_id, label, category, _removable = source
+    original_extension = os.path.splitext(label)[1].lower()
+    extension = os.path.splitext(uploaded.filename)[1].lower()
+    if extension not in ALLOWED_DICTIONARY_EXTENSIONS:
+        return jsonify(error="Choose a supported dictionary file format."), 400
+    if extension != original_extension:
+        return jsonify(error=f"Use the same file format as the original ({original_extension or 'unknown'})."), 400
+    try:
+        persistent_storage = object_storage_enabled()
+    except Exception:
+        return jsonify(error="Dictionary storage is unavailable."), 503
+
+    target = None
+    if not persistent_storage:
+        additional_dir = os.path.abspath(os.path.join(SOURCES_DIR, "additional"))
+        target = os.path.abspath(path)
+        try:
+            inside_additional = os.path.normcase(os.path.commonpath([additional_dir, target])) == os.path.normcase(additional_dir)
+        except ValueError:
+            inside_additional = False
+        if (not inside_additional or os.path.islink(additional_dir) or os.path.islink(target)
+                or not _inside_project(target) or not os.path.isfile(target)):
+            return jsonify(error="The imported source file is not available for editing."), 400
+
+    temp_dir = tempfile.gettempdir() if persistent_storage else os.path.dirname(target)
+    temp_path = None
+    try:
+        fd, temp_path = tempfile.mkstemp(prefix=".edit-", suffix=extension, dir=temp_dir)
+        os.close(fd)
+        uploaded.save(temp_path)
+        size_bytes = os.path.getsize(temp_path)
+        if size_bytes == 0:
+            raise ValueError("The edited source file is empty.")
+        words = _read_source_file(temp_path, _source_language(source_id))
+        if not words:
+            raise ValueError("No supported word forms were found in the edited file.")
+        if persistent_storage:
+            if not replace_dictionary_source(source_id, temp_path, size_bytes):
+                return jsonify(error="That imported source no longer exists."), 404
+        else:
+            os.replace(temp_path, target)
+            temp_path = None
+        _invalidate_word_cache()
+        return jsonify(message=f"Updated source with {len(set(words)):,} unique word forms.",
+                       words=len(set(words)), kind=category)
+    except ValueError as exc:
+        return jsonify(error=str(exc)), 400
+    except Exception as exc:
+        return jsonify(error=str(exc)), 503 if persistent_storage else 400
+    finally:
+        if temp_path and os.path.exists(temp_path):
+            try:
+                os.unlink(temp_path)
+            except OSError:
+                pass
 
 
 @app.post("/api/dictionary/import")
