@@ -3453,6 +3453,12 @@ def dictionary_import():
         if temp_path and os.path.exists(temp_path):
             os.unlink(temp_path)
         _invalidate_word_cache()
+        if persistent_storage:
+            if isinstance(exc, (ValueError, UnicodeError)):
+                return jsonify(error=str(exc)), 400
+            if isinstance(exc, RuntimeError):
+                return jsonify(error=str(exc)), 503
+            return jsonify(error=f"Neon dictionary save failed ({type(exc).__name__}). Check the Render service logs."), 503
         return jsonify(error=str(exc)), 400
 
 

@@ -7,6 +7,7 @@ when DATABASE_URL and Neon storage credentials are not configured.
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
 import tempfile
 import threading
@@ -18,6 +19,7 @@ _SCHEMA_LOCK = threading.RLock()
 _SCHEMA_READY = False
 _S3_LOCK = threading.RLock()
 _S3_CLIENT = None
+_LOGGER = logging.getLogger(__name__)
 
 
 def _database_url():
@@ -232,6 +234,25 @@ def _s3_client():
         return _S3_CLIENT, config["bucket"]
 
 
+def _s3_failure_summary(exc):
+    """Return a safe, actionable S3 error without exposing request secrets."""
+    response = getattr(exc, "response", None)
+    if isinstance(response, dict):
+        error = response.get("Error") or {}
+        metadata = response.get("ResponseMetadata") or {}
+        code = str(error.get("Code") or "").strip()
+        status = metadata.get("HTTPStatusCode")
+        messages = {
+            "AccessDenied": "Neon denied storage access; verify the key has storage:write permission for this branch",
+            "InvalidAccessKeyId": "Neon rejected the S3 access key ID",
+            "SignatureDoesNotMatch": "Neon rejected the S3 secret key or request signature",
+            "NoSuchBucket": "The configured Neon storage bucket was not found",
+        }
+        description = messages.get(code, f"Neon S3 error {code}" if code else "Neon S3 request failed")
+        return f"{description} (HTTP {status})" if status else description
+    return f"{type(exc).__name__} (see Render service logs for details)"
+
+
 def list_dictionary_sources():
     if not postgres_enabled():
         return []
@@ -279,11 +300,13 @@ def store_dictionary_source(source_id, filename, language, kind, file_path, size
                     (source_id, object_key, filename, language, kind, int(size_bytes)),
                 )
     except Exception as exc:
+        summary = _s3_failure_summary(exc)
+        _LOGGER.error("Neon dictionary upload failed: %s", summary)
         try:
             client.delete_object(Bucket=bucket, Key=object_key)
         except Exception:
             pass
-        raise RuntimeError("The dictionary could not be saved to Neon object storage.") from exc
+        raise RuntimeError(f"The dictionary could not be saved to Neon object storage. {summary}.") from exc
 
 
 def replace_dictionary_source(source_id, file_path, size_bytes):
@@ -314,13 +337,15 @@ def replace_dictionary_source(source_id, file_path, size_bytes):
                 if cursor.rowcount != 1:
                     raise RuntimeError("The imported dictionary source no longer exists.")
     except Exception as exc:
+        summary = _s3_failure_summary(exc)
+        _LOGGER.error("Neon dictionary edit upload failed: %s", summary)
         try:
             client.delete_object(Bucket=bucket, Key=new_object_key)
         except Exception:
             pass
         if isinstance(exc, RuntimeError):
             raise
-        raise RuntimeError("The edited dictionary could not be saved to Neon object storage.") from exc
+        raise RuntimeError(f"The edited dictionary could not be saved to Neon object storage. {summary}.") from exc
     try:
         client.delete_object(Bucket=bucket, Key=old_object_key)
     except Exception:
